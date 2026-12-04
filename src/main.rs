@@ -35,6 +35,30 @@ use std::sync::Arc;
 
 const APP_ZOOM_STORAGE_KEY: &str = "tinyterm-egui.appZoom";
 
+/// True when the process runs from inside a macOS `.app` bundle
+/// (`…/TinyTerm.app/Contents/MacOS/TinyTerm`).
+///
+/// Such a bundle carries its own `AppIcon.icns`, which macOS uses for the Dock
+/// icon on its own — see the `window_icon` selection in `main`.
+fn runs_from_app_bundle() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::current_exe()
+            .ok()
+            .map(|path| {
+                path.components().any(|c| {
+                    let name = c.as_os_str().to_string_lossy();
+                    name.ends_with(".app")
+                })
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 fn main() {
     logging::init();
     logging::install_panic_hook();
@@ -85,6 +109,21 @@ fn run() -> Result<()> {
     state.load_all();
 
     // ── Window ───────────────────────────────────────────────────────────────
+    // The Dock icon must come from the bundle's `AppIcon.icns`. eframe would
+    // otherwise replace it at runtime with `assets/icon.png`, and macOS draws
+    // the two differently: the runtime image is scaled to fit the whole Dock
+    // slot, so the artwork (which carries its own transparent margin) comes
+    // out ~20% smaller than the Finder icon — the icon "shrinks" the moment the
+    // app starts. An empty `IconData` means "no runtime icon", which leaves the
+    // bundle icon in place, so the Dock shows the same image before and after
+    // launch. A bare binary (`cargo run`) has no bundle to fall back on, so it
+    // still gets the runtime icon.
+    let window_icon = if cfg!(target_os = "macos") && runs_from_app_bundle() {
+        egui::IconData::default()
+    } else {
+        assets::window_icon()
+    };
+
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -92,7 +131,7 @@ fn run() -> Result<()> {
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([880.0, 700.0])
             .with_app_id("com.tinyterm.egui")
-            .with_icon(std::sync::Arc::new(assets::window_icon())),
+            .with_icon(std::sync::Arc::new(window_icon)),
         ..Default::default()
     };
 

@@ -4,6 +4,12 @@
 推送 `v*` tag 会触发 GitHub Actions 构建 macOS `.dmg` 与 Windows 安装包，
 并把产物（含 SHA-256 校验和）发布成 GitHub Release。
 
+## [0.1.9] - 2026-12-04
+
+### 修复
+
+- **macOS 启动后程序坞图标变小**：eframe 会在运行时用 `assets/icon.png` 调用 `setApplicationIconImage` 覆盖程序坞图标，而 macOS 对「运行时图片」和「bundle 里的 `.icns`」的缩放规则不同，运行时那张按整张画布缩放，图标主体（自带透明留白）因此比访达里显示的小约 20%。现在从 `.app` 启动时不再让 eframe 覆盖图标，程序坞与访达显示的是同一张 `AppIcon.icns`；直接运行二进制（`cargo run`）时仍保留运行时图标。
+
 ## [0.1.8] - 2026-12-04
 
 ### 修复
