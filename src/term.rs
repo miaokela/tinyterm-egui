@@ -451,6 +451,60 @@ impl Terminal {
         wrapped
     }
 
+    /// Search the primary scrollback / visible screen for a case-insensitive
+    /// substring. Returns absolute `(line, col)` positions of each match.
+    pub fn search(&mut self, query: &str) -> Vec<(i64, u16)> {
+        let q = query.to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let (rows, cols) = self.size();
+        let mut matches = Vec::new();
+        if self.parser.screen().alternate_screen() {
+            let top = self.line_top();
+            let texts: Vec<String> = {
+                let screen = self.parser.screen();
+                (0..rows)
+                    .map(|row| screen.rows(0, cols).nth(row as usize).unwrap_or_default())
+                    .collect()
+            };
+            for (row, text) in texts.iter().enumerate() {
+                let lower = text.to_lowercase();
+                for (byte_idx, _) in lower.match_indices(&q) {
+                    let col = lower[..byte_idx].chars().count() as u16;
+                    if col < cols {
+                        matches.push((top + row as i64, col));
+                    }
+                }
+            }
+            return matches;
+        }
+        let end = self.history_len as i64 + rows as i64;
+        for line in 0..end {
+            let text = self.primary_line(line, 0, cols).0;
+            let lower = text.to_lowercase();
+            for (byte_idx, _) in lower.match_indices(&q) {
+                let col = lower[..byte_idx].chars().count() as u16;
+                if col < cols {
+                    matches.push((line, col));
+                }
+            }
+        }
+        matches
+    }
+
+    /// Scroll the primary screen so absolute `line` is visible.
+    pub fn scroll_to_line(&mut self, line: i64) {
+        if self.parser.screen().alternate_screen() {
+            return;
+        }
+        let history = self.history_len as i64;
+        let offset = (history - line).clamp(0, history) as usize;
+        self.scroll_offset = offset;
+        self.parser.screen_mut().set_scrollback(offset);
+        self.scroll_offset = self.parser.screen().scrollback();
+    }
+
     /// Number of columns/rows that fit in `rect` for the given metrics.
     pub fn fit(rect: Rect, metrics: CellMetrics) -> (u16, u16) {
         let cols = (rect.width() / metrics.width).floor().max(1.0) as u16;

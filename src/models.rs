@@ -140,6 +140,8 @@ pub struct Settings {
     pub cursor_style: String,
     pub cursor_blink: bool,
     pub bell_style: String,
+    /// Append terminal output to a per-session log file.
+    pub session_logging: bool,
 }
 
 impl Default for Settings {
@@ -156,6 +158,7 @@ impl Default for Settings {
             cursor_style: "underline".into(),
             cursor_blink: true,
             bell_style: "none".into(),
+            session_logging: false,
         }
     }
 }

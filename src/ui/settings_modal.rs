@@ -92,6 +92,12 @@ pub fn show(ui: &mut Ui, app: &mut AppState) {
                 500..=100_000,
                 full,
             );
+            changed |= toggle_row(
+                ui,
+                "保存会话日志（数据目录 logs/）",
+                &mut app.settings.session_logging,
+                full,
+            );
 
             widgets::labelled(ui, "字体族", false);
             let families = [

@@ -1089,3 +1089,16 @@ fn credential_form_interaction_survives_the_measuring_probe() {
     );
     let _ = dir;
 }
+
+#[test]
+fn terminal_search_finds_scrollback_matches() {
+    let mut term = crate::term::Terminal::new(4, 40, 100);
+    for i in 0..12 {
+        term.process(format!("line {i} hello marker\r\n").as_bytes());
+    }
+    let matches = term.search("HELLO marker");
+    assert!(!matches.is_empty(), "search should find output lines");
+    let first_line = matches[0].0;
+    term.scroll_to_line(first_line);
+    assert!(term.scroll_offset > 0);
+}

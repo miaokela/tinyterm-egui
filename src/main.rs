@@ -85,6 +85,7 @@ fn run() -> Result<()> {
         }
     };
     log::info!("database: {}", db.path.display());
+    session::prune_old_logs(&db.dir().join("logs"));
 
     let settings = db.get_settings().unwrap_or_default();
 

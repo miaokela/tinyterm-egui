@@ -135,6 +135,41 @@ fn render_connected(ui: &mut Ui, app: &mut AppState, session_id: &str, rect: Rec
             selection,
         );
     }
+    // Search match highlight overlay.
+    {
+        let (search_open, matches, active_idx, query_len) = {
+            let st = app.terminal_ui_mut(session_id);
+            (
+                st.search_open,
+                st.search_matches.clone(),
+                st.search_index,
+                st.search_query.chars().count().max(1) as u16,
+            )
+        };
+        if search_open && !matches.is_empty() {
+            let top_line = live.terminal.lock().line_top();
+            let painter = ui.painter();
+            for (idx, (line, col)) in matches.iter().enumerate() {
+                let row = *line - top_line;
+                if row < 0 || row >= rows as i64 {
+                    continue;
+                }
+                let x0 = rect.left() + *col as f32 * metrics.width;
+                let x1 = (x0 + query_len as f32 * metrics.width).min(rect.right());
+                let y0 = rect.top() + row as f32 * metrics.height;
+                let r = Rect::from_min_max(
+                    Pos2::new(x0, y0),
+                    Pos2::new(x1, y0 + metrics.height),
+                );
+                let color = if idx == active_idx {
+                    Color32::from_rgba_unmultiplied(0xf0, 0xa0, 0x40, 120)
+                } else {
+                    Color32::from_rgba_unmultiplied(0x2f, 0x7d, 0xff, 55)
+                };
+                painter.rect_filled(r, CornerRadius::same(2), color);
+            }
+        }
+    }
 
     // ── Interaction ──────────────────────────────────────────────────────────
     let response = ui.interact(rect, ui.id().with(("term", session_id)), Sense::click_and_drag());
@@ -172,6 +207,15 @@ fn render_connected(ui: &mut Ui, app: &mut AppState, session_id: &str, rect: Rec
                 },
             );
         });
+    }
+
+    // ── Terminal search shortcut (Cmd/Ctrl+F) ────────────────────────────────
+    if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F))
+        && !app.overlay_owns_keyboard()
+    {
+        let st = app.terminal_ui_mut(session_id);
+        st.search_open = true;
+        st.search_focus = true;
     }
 
     // ── Mouse reporting (TUI apps such as htop / vim) ────────────────────────
@@ -512,6 +556,175 @@ fn render_connected(ui: &mut Ui, app: &mut AppState, session_id: &str, rect: Rec
                 text: normalize_paste(text),
                 session_id: session_id.to_string(),
             });
+        }
+    }
+
+    // ── Search bar overlay ───────────────────────────────────────────────────
+    {
+        let search_open = app.terminal_ui_mut(session_id).search_open;
+        if search_open {
+            let bar_w = 280.0;
+            let bar_rect = Rect::from_min_size(
+                Pos2::new(rect.right() - bar_w - 10.0, rect.top() + 42.0),
+                Vec2::new(bar_w, 30.0),
+            );
+            let painter = ui.painter().clone();
+            painter.rect_filled(
+                bar_rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                Color32::from_rgba_premultiplied(10, 17, 29, 245),
+            );
+            painter.rect_stroke(
+                bar_rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                Stroke::new(1.0, theme::BORDER_ACTIVE),
+                StrokeKind::Inside,
+            );
+            let clear_rect = Rect::from_center_size(
+                Pos2::new(bar_rect.right() - 14.0, bar_rect.center().y),
+                Vec2::splat(20.0),
+            );
+            let next_rect = Rect::from_center_size(
+                Pos2::new(bar_rect.right() - 48.0, bar_rect.center().y),
+                Vec2::splat(20.0),
+            );
+            let prev_rect = Rect::from_center_size(
+                Pos2::new(bar_rect.right() - 72.0, bar_rect.center().y),
+                Vec2::splat(20.0),
+            );
+            let count_rect = Rect::from_min_size(
+                Pos2::new(bar_rect.right() - 112.0, bar_rect.top()),
+                Vec2::new(38.0, 30.0),
+            );
+            let r_clear = ui.interact(
+                clear_rect,
+                ui.id().with(("term-search-close", session_id)),
+                Sense::click(),
+            );
+            let r_prev = ui.interact(
+                prev_rect,
+                ui.id().with(("term-search-prev", session_id)),
+                Sense::click(),
+            );
+            let r_next = ui.interact(
+                next_rect,
+                ui.id().with(("term-search-next", session_id)),
+                Sense::click(),
+            );
+            widgets::cross(
+                &painter,
+                clear_rect.center(),
+                8.0,
+                if r_clear.hovered() {
+                    theme::TEXT_PRIMARY
+                } else {
+                    theme::TEXT_MUTED
+                },
+            );
+            widgets::chevron(
+                &painter,
+                prev_rect.center(),
+                7.0,
+                true,
+                if r_prev.hovered() {
+                    theme::TEXT_PRIMARY
+                } else {
+                    theme::TEXT_SECONDARY
+                },
+            );
+            widgets::chevron(
+                &painter,
+                next_rect.center(),
+                7.0,
+                false,
+                if r_next.hovered() {
+                    theme::TEXT_PRIMARY
+                } else {
+                    theme::TEXT_SECONDARY
+                },
+            );
+
+            let input_id = ui.id().with(("term-search-input", session_id));
+            let input_rect = Rect::from_min_max(
+                Pos2::new(bar_rect.left() + 8.0, bar_rect.top() + 4.0),
+                Pos2::new(count_rect.left() - 4.0, bar_rect.bottom() - 4.0),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(input_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            let (previous_query, mut query, focus_now) = {
+                let st = app.terminal_ui_mut(session_id);
+                let focus = st.search_focus;
+                st.search_focus = false;
+                (st.search_query.clone(), st.search_query.clone(), focus)
+            };
+            if focus_now {
+                ctx.memory_mut(|m| m.request_focus(input_id));
+            }
+            let resp = child.add(
+                egui::TextEdit::singleline(&mut query)
+                    .id(input_id)
+                    .frame(egui::Frame::NONE)
+                    .text_color(theme::TEXT_PRIMARY)
+                    .font(theme::f_sm())
+                    .hint_text(
+                        egui::RichText::new("搜索终端内容...")
+                            .size(theme::TEXT_XS)
+                            .color(theme::TEXT_MUTED),
+                    )
+                    .desired_width(input_rect.width()),
+            );
+            if query != previous_query {
+                let matches = live.terminal.lock().search(&query);
+                let st = app.terminal_ui_mut(session_id);
+                st.search_query = query.clone();
+                st.search_matches = matches;
+                st.search_index = 0;
+                if let Some(&(line, _)) = st.search_matches.first() {
+                    live.terminal.lock().scroll_to_line(line);
+                }
+            }
+            let (match_count, mut idx) = {
+                let st = app.terminal_ui_mut(session_id);
+                (st.search_matches.len(), st.search_index)
+            };
+            if r_next.clicked() && match_count > 0 {
+                idx = (idx + 1) % match_count;
+                let st = app.terminal_ui_mut(session_id);
+                st.search_index = idx;
+                let line = st.search_matches[idx].0;
+                live.terminal.lock().scroll_to_line(line);
+            }
+            if r_prev.clicked() && match_count > 0 {
+                idx = (idx + match_count - 1) % match_count;
+                let st = app.terminal_ui_mut(session_id);
+                st.search_index = idx;
+                let line = st.search_matches[idx].0;
+                live.terminal.lock().scroll_to_line(line);
+            }
+            let count_text = if match_count == 0 {
+                "0/0".to_string()
+            } else {
+                format!("{}/{}", idx + 1, match_count)
+            };
+            painter.text(
+                count_rect.center(),
+                Align2::CENTER_CENTER,
+                count_text,
+                theme::font_sans(theme::TEXT_XS - 2.0),
+                theme::TEXT_MUTED,
+            );
+            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if r_clear.clicked() || escape {
+                let st = app.terminal_ui_mut(session_id);
+                st.search_open = false;
+                st.search_matches.clear();
+                st.search_query.clear();
+                ctx.memory_mut(|m| m.surrender_focus(input_id));
+            }
+            let _ = resp;
         }
     }
 

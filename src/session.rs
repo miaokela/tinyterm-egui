@@ -78,6 +78,36 @@ pub enum AppEvent {
     },
 }
 
+/// Session log files older than this are deleted automatically.
+pub const LOG_RETENTION_DAYS: u64 = 7;
+
+/// Delete `*.log` files in `log_dir` whose modification time is older than
+/// [`LOG_RETENTION_DAYS`]. Errors are ignored so logging never blocks a session.
+pub fn prune_old_logs(log_dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(log_dir) else {
+        return;
+    };
+    let Some(cutoff) = std::time::SystemTime::now()
+        .checked_sub(Duration::from_secs(LOG_RETENTION_DAYS * 24 * 60 * 60))
+    else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("log") {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .map(|t| t < cutoff)
+            .unwrap_or(false);
+        if old {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
     Success,
@@ -304,6 +334,27 @@ impl SessionManager {
                 req.cols.max(2),
                 req.scrollback,
             )));
+            let mut log_file = if db
+                .get_settings()
+                .map(|s| s.session_logging)
+                .unwrap_or(false)
+            {
+                let dir = db.dir().join("logs");
+                let _ = std::fs::create_dir_all(&dir);
+                prune_old_logs(&dir);
+                let path = dir.join(format!(
+                    "{}-{}.log",
+                    req.session_id,
+                    crate::models::now_millis()
+                ));
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .ok()
+            } else {
+                None
+            };
             let alive = Arc::new(AtomicBool::new(true));
 
             let live = Arc::new(LiveSession {
@@ -327,11 +378,15 @@ impl SessionManager {
                 let session_id = req.session_id.clone();
                 let sessions = sessions.clone();
                 let mut read = read_half;
+                let mut log_file = log_file.take();
                 tokio::spawn(async move {
                     let mut eof_seen = false;
                     while let Some(msg) = read.wait().await {
                         match msg {
                             ChannelMsg::Data { data } => {
+                                if let Some(f) = log_file.as_mut() {
+                                    let _ = std::io::Write::write_all(f, &data);
+                                }
                                 terminal.lock().process(&data);
                                 bus.send(AppEvent::Output {
                                     session_id: session_id.clone(),
@@ -340,6 +395,9 @@ impl SessionManager {
                             ChannelMsg::ExtendedData { data, ext } => {
                                 // ext == 1 is stderr; surface it inline like xterm.
                                 if ext == 1 {
+                                    if let Some(f) = log_file.as_mut() {
+                                        let _ = std::io::Write::write_all(f, &data);
+                                    }
                                     terminal.lock().process(&data);
                                     bus.send(AppEvent::Output {
                                         session_id: session_id.clone(),

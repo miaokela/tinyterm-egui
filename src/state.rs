@@ -457,6 +457,12 @@ pub struct TerminalUiState {
     /// Input time of the next auto-scroll step while a selection is dragged past
     /// the top/bottom edge of the pane.
     pub drag_scroll_at: f64,
+    /// Terminal search overlay state.
+    pub search_open: bool,
+    pub search_focus: bool,
+    pub search_query: String,
+    pub search_matches: Vec<(i64, u16)>,
+    pub search_index: usize,
 }
 
 // ── Top-level app state ──────────────────────────────────────────────────────

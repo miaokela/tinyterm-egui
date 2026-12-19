@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS settings (
     default_protocol TEXT NOT NULL DEFAULT 'ssh',
     cursor_style TEXT NOT NULL DEFAULT 'underline',
     cursor_blink INTEGER NOT NULL DEFAULT 1,
-    bell_style TEXT NOT NULL DEFAULT 'none'
+    bell_style TEXT NOT NULL DEFAULT 'none',
+    session_logging INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS trusted_host_keys (
     host TEXT NOT NULL,
@@ -82,7 +83,7 @@ INSERT OR IGNORE INTO settings (id) VALUES (1);
 /// v1 — `cursor_style` used to be ignored by the renderer (every terminal drew
 /// a block cursor), so a stored `'block'` was the untouched default rather than
 /// a user choice. Move those rows to the new default (`'underline'`) once.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Apply one-time migrations. Idempotent: running it again is a no-op.
 fn migrate(conn: &Connection) -> Result<()> {
@@ -92,6 +93,12 @@ fn migrate(conn: &Connection) -> Result<()> {
             "UPDATE settings SET cursor_style='underline' WHERE cursor_style='block'",
             [],
         )?;
+    }
+    if version < 2 {
+        let _ = conn.execute(
+            "ALTER TABLE settings ADD COLUMN session_logging INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
     }
     if version < SCHEMA_VERSION {
         conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION}"))?;
@@ -468,7 +475,8 @@ impl Db {
         let conn = self.conn()?;
         let s = conn.query_row(
             "SELECT font_size, font_family, theme, opacity, language, scrollback,
-                    show_hidden_files, default_protocol, cursor_style, cursor_blink, bell_style
+                    show_hidden_files, default_protocol, cursor_style, cursor_blink, bell_style,
+                    session_logging
              FROM settings WHERE id = 1",
             [],
             |row| {
@@ -484,6 +492,7 @@ impl Db {
                     cursor_style: row.get(8)?,
                     cursor_blink: row.get::<_, i64>(9)? != 0,
                     bell_style: row.get(10)?,
+                    session_logging: row.get::<_, i64>(11)? != 0,
                 })
             },
         )?;
@@ -494,7 +503,7 @@ impl Db {
         self.conn()?.execute(
             "UPDATE settings SET font_size=?1, font_family=?2, theme=?3, opacity=?4, language=?5,
                 scrollback=?6, show_hidden_files=?7, default_protocol=?8, cursor_style=?9,
-                cursor_blink=?10, bell_style=?11 WHERE id=1",
+                cursor_blink=?10, bell_style=?11, session_logging=?12 WHERE id=1",
             params![
                 s.font_size as i64,
                 s.font_family,
@@ -507,6 +516,7 @@ impl Db {
                 s.cursor_style,
                 s.cursor_blink as i64,
                 s.bell_style,
+                s.session_logging as i64,
             ],
         )?;
         Ok(())
@@ -797,7 +807,8 @@ pub fn normalize_settings(mut s: Settings) -> Settings {
         && s.default_protocol == d.default_protocol
         && s.cursor_style == d.cursor_style
         && s.cursor_blink == d.cursor_blink
-        && s.bell_style == d.bell_style;
+        && s.bell_style == d.bell_style
+        && s.session_logging == d.session_logging;
     if looks_like_legacy_defaults {
         s.font_size = d.font_size;
     }
