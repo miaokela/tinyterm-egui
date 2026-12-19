@@ -318,13 +318,14 @@ pub fn show(ui: &mut Ui, app: &mut AppState) {
         );
         let mut search_ui = ui.new_child(egui::UiBuilder::new().max_rect(search_rect));
         let previous_search = state.search.clone();
-        widgets::text_input_ext(
+        widgets::text_input_ext_with_hint_size(
             &mut search_ui,
             &mut state.search,
             "搜索程序名 / 执行路径 / 参数...",
             search_rect.width(),
             false,
             Some(crate::icons::MAGNIFYING_GLASS),
+            theme::TEXT_XS - 1.0,
         );
         if state.search != previous_search {
             state.page = 0;

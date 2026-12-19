@@ -4041,10 +4041,12 @@ dependencies = [
  "egui",
  "flate2",
  "log",
+ "objc2-app-kit 0.3.2",
  "parking_lot",
  "png",
  "rand 0.10.2",
  "rand_core 0.6.4",
+ "raw-window-handle",
  "rsa 0.9.10",
  "rusqlite",
  "russh",
@@ -4058,6 +4060,7 @@ dependencies = [
  "uuid",
  "vt100",
  "windows-sys 0.61.2",
+ "winit",
  "winresource",
 ]
 

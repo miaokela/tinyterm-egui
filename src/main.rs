@@ -124,14 +124,24 @@ fn run() -> Result<()> {
         assets::window_icon()
     };
 
+    #[allow(unused_mut)]
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("TinyTerm")
+        .with_inner_size([1100.0, 720.0])
+        .with_min_inner_size([880.0, 700.0])
+        .with_app_id("com.tinyterm.egui")
+        .with_icon(std::sync::Arc::new(window_icon));
+    #[cfg(target_os = "macos")]
+    {
+        // Let the egui-painted theme-coloured strip show behind the title bar
+        // while keeping the native traffic-light buttons.
+        viewport = viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false);
+    }
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("TinyTerm")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([880.0, 700.0])
-            .with_app_id("com.tinyterm.egui")
-            .with_icon(std::sync::Arc::new(window_icon)),
+        viewport,
         ..Default::default()
     };
 
@@ -154,6 +164,11 @@ fn run() -> Result<()> {
         "TinyTerm",
         options,
         Box::new(move |cc| {
+            // Keep the native title bar dark on both macOS and Windows so it
+            // blends with the app's dark theme instead of flashing a white bar.
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
             theme::install(&cc.egui_ctx, &state.settings.font_family, state.settings.font_size as f32);
             cc.egui_ctx.set_zoom_factor(state.app_zoom);
             bus_for_app.attach(cc.egui_ctx.clone());

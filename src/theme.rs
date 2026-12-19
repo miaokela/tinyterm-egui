@@ -21,6 +21,8 @@ pub const BG_SECONDARY: Color32 = Color32::from_rgb(0x0b, 0x1f, 0x3d);
 pub const BG_PANEL: Color32 = Color32::from_rgba_premultiplied(6, 19, 37, 219);
 /// `--color-bg-card: #0c1f38`
 pub const BG_CARD: Color32 = Color32::from_rgb(0x0c, 0x1f, 0x38);
+/// Native window title-bar background (slightly darker than `BG_SECONDARY`).
+pub const TITLEBAR_BG: Color32 = Color32::from_rgb(0x07, 0x16, 0x2d);
 /// `--color-bg-input: rgba(6, 18, 36, 0.82)`
 pub const BG_INPUT: Color32 = Color32::from_rgba_premultiplied(5, 15, 30, 209);
 /// `--color-terminal-bg: #050b14`
@@ -60,8 +62,8 @@ pub const WARNING: Color32 = Color32::from_rgb(0xf0, 0xa0, 0x40);
 /// connection in progress never reads as a failure.
 pub const CONNECTING: Color32 = Color32::from_rgb(0x7c, 0xc9, 0xff);
 
-/// `--color-terminal-text: #d7e3f0`
-pub const TERMINAL_TEXT: Color32 = Color32::from_rgb(0xd7, 0xe3, 0xf0);
+/// `--color-terminal-text: #c7d3df`
+pub const TERMINAL_TEXT: Color32 = Color32::from_rgb(0xc7, 0xd3, 0xdf);
 
 // ── Terminal ANSI palette ────────────────────────────────────────────────────
 //
@@ -147,9 +149,9 @@ pub const SIDEBAR_WIDTH: f32 = 200.0;
 pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 48.0;
 pub const TABSTRIP_HEIGHT: f32 = 35.0;
 pub const CHROME_TAB_HEIGHT: f32 = 28.0;
-pub const APP_BODY_PADDING: f32 = 10.0;
-pub const APP_BODY_TOP_PADDING: f32 = 6.0;
-pub const APP_BODY_GAP: f32 = 8.0;
+pub const APP_BODY_PADDING: f32 = 6.0;
+pub const APP_BODY_TOP_PADDING: f32 = 4.0;
+pub const APP_BODY_GAP: f32 = 5.0;
 
 // ── Font helpers ─────────────────────────────────────────────────────────────
 

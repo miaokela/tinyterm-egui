@@ -36,7 +36,7 @@ WARNING         #f0a040
 CONNECTING      #7cc9ff  // connecting dots + 正在连接… (never the orange)
 
 // terminal
-TERMINAL_TEXT   #d7e3f0
+TERMINAL_TEXT   #c7d3df
 TERM_FG         #b6c5d3
 TERM_CURSOR     #ffbf69
 TERM_SELECTION  rgba(115,167,255,0.24)
@@ -73,9 +73,9 @@ SIDEBAR_WIDTH            200.0
 SIDEBAR_COLLAPSED_WIDTH   48.0
 TABSTRIP_HEIGHT           38.0
 CHROME_TAB_HEIGHT         30.0
-APP_BODY_PADDING          10.0
-APP_BODY_TOP_PADDING       6.0
-APP_BODY_GAP               8.0
+APP_BODY_PADDING          6.0
+APP_BODY_TOP_PADDING       4.0
+APP_BODY_GAP               5.0
 ```
 
 Helper `theme::glow(painter, rect, radius, color, strength)` paints the neon

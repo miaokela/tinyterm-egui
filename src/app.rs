@@ -7,6 +7,10 @@ use crate::theme;
 use crate::ui;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
+/// Initial fallback for the macOS native title bar height; corrected from the
+/// real `NSWindow` chrome on the first frame.
+const MAC_TITLEBAR_FALLBACK: f32 = 28.0;
+
 pub struct TinyTermApp {
     pub state: AppState,
     pub fonts_installed: bool,
@@ -14,6 +18,10 @@ pub struct TinyTermApp {
     pub last_font_key: (String, u32),
     /// Logo texture for the empty states (loaded on the first frame).
     pub logo: Option<egui::TextureHandle>,
+    /// Whether the platform-native title-bar colour was applied.
+    titlebar_tuned: bool,
+    /// Actual macOS title bar height in points (queried from `NSWindow`).
+    mac_titlebar_height: f32,
 }
 
 impl TinyTermApp {
@@ -26,6 +34,8 @@ impl TinyTermApp {
             last_zoom: zoom,
             last_font_key: font_key,
             logo: None,
+            titlebar_tuned: false,
+            mac_titlebar_height: MAC_TITLEBAR_FALLBACK,
         }
     }
 
@@ -261,10 +271,30 @@ impl TinyTermApp {
         let full = ui.max_rect();
         self.paint_background(ui, full);
 
+        #[cfg(target_os = "macos")]
+        let body_top = {
+            let bar = Rect::from_min_size(
+                full.min,
+                Vec2::new(full.width(), self.mac_titlebar_height),
+            );
+            let painter = ui.painter();
+            painter.rect_filled(bar, 0, theme::TITLEBAR_BG);
+            painter.line_segment(
+                [
+                    Pos2::new(bar.left(), bar.bottom() - 0.5),
+                    Pos2::new(bar.right(), bar.bottom() - 0.5),
+                ],
+                Stroke::new(1.0, theme::BORDER),
+            );
+            full.top() + self.mac_titlebar_height + theme::APP_BODY_TOP_PADDING
+        };
+        #[cfg(not(target_os = "macos"))]
+        let body_top = full.top() + theme::APP_BODY_TOP_PADDING;
+
         let body = Rect::from_min_max(
             Pos2::new(
                 full.left() + theme::APP_BODY_PADDING,
-                full.top() + theme::APP_BODY_TOP_PADDING,
+                body_top,
             ),
             Pos2::new(
                 full.right() - theme::APP_BODY_PADDING,
@@ -688,7 +718,54 @@ fn draw_logo(
 }
 
 impl eframe::App for TinyTermApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if !self.titlebar_tuned {
+            if let Some(window) = frame.winit_window() {
+                use winit::platform::windows::{Color, WindowExtWindows};
+                window.set_title_background_color(Some(Color::from_rgb(
+                    theme::TITLEBAR_BG.r(),
+                    theme::TITLEBAR_BG.g(),
+                    theme::TITLEBAR_BG.b(),
+                )));
+                window.set_title_text_color(Color::from_rgb(
+                    theme::TEXT_PRIMARY.r(),
+                    theme::TEXT_PRIMARY.g(),
+                    theme::TEXT_PRIMARY.b(),
+                ));
+                window.set_border_color(Some(Color::from_rgb(0x1e, 0x3a, 0x60)));
+                self.titlebar_tuned = true;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if !self.titlebar_tuned {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = frame.window_handle() {
+                if let RawWindowHandle::AppKit(appkit) = handle.as_raw() {
+                    let view = unsafe {
+                        appkit
+                            .ns_view
+                            .as_ptr()
+                            .cast::<objc2_app_kit::NSView>()
+                            .as_ref()
+                    };
+                    if let Some(view) = view {
+                        if let Some(window) = view.window() {
+                            let win_h = window.frame().size.height as f32;
+                            let content_h =
+                                window.contentLayoutRect().size.height as f32;
+                            let titlebar_h = win_h - content_h;
+                            if titlebar_h > 0.0 && titlebar_h < 120.0 {
+                                self.mac_titlebar_height = titlebar_h;
+                            }
+                            self.titlebar_tuned = true;
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = frame;
         let ctx = ui.ctx().clone();
         self.ensure_fonts(&ctx);
         self.ensure_logo(&ctx);

@@ -480,6 +480,27 @@ pub fn text_input_ext<'a>(
     password: bool,
     leading_icon: Option<&str>,
 ) -> Response {
+    text_input_ext_with_hint_size(
+        ui,
+        value,
+        placeholder,
+        width,
+        password,
+        leading_icon,
+        theme::TEXT_SM,
+    )
+}
+
+/// [`text_input_ext`] with a custom placeholder font size.
+pub fn text_input_ext_with_hint_size<'a>(
+    ui: &mut Ui,
+    value: &'a mut String,
+    placeholder: &str,
+    width: f32,
+    password: bool,
+    leading_icon: Option<&str>,
+    hint_size: f32,
+) -> Response {
     let desired = Vec2::new(width, 30.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     let focused = ui.memory(|m| m.has_focus(response.id));
@@ -529,7 +550,7 @@ pub fn text_input_ext<'a>(
             .hint_text(
                 egui::RichText::new(placeholder)
                     .color(theme::TEXT_MUTED)
-                    .size(theme::TEXT_SM),
+                    .size(hint_size),
             )
             .desired_width(inner.width()),
     );

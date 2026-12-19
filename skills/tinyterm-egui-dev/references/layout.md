@@ -51,9 +51,9 @@ let content_rect = Rect::from_min_max(
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `APP_BODY_PADDING` | 10 | outer margin of the whole app |
-| `APP_BODY_TOP_PADDING` | 6 | tighter top margin |
-| `APP_BODY_GAP` | 8 | sidebar ↔ content |
+| `APP_BODY_PADDING` | 6 | outer margin of the whole app |
+| `APP_BODY_TOP_PADDING` | 4 | tighter top margin |
+| `APP_BODY_GAP` | 5 | sidebar ↔ content |
 | `SIDEBAR_WIDTH` / `_COLLAPSED_` | 200 / 48 | host list |
 | `TABSTRIP_HEIGHT` | 38 | session tab strip |
 | `CHROME_TAB_HEIGHT` | 30 | host tabs inside the strip |
