@@ -189,12 +189,15 @@ impl AppState {
         };
         for session in &tab.sessions {
             self.mgr.close(&session.id);
-            if let Some(side) = session.side_terminal_id.clone() {
-                self.mgr.close(&side);
-            }
             self.fm.remove(&session.id);
             self.quick.remove(&session.id);
             self.terminal_ui.remove(&session.id);
+            for aux in &session.aux_terminals {
+                self.mgr.close(&aux.id);
+                self.fm.remove(&aux.id);
+                self.quick.remove(&aux.id);
+                self.terminal_ui.remove(&aux.id);
+            }
         }
         self.transfers
             .retain(|t| tab.sessions.iter().all(|s| t.session_id.as_deref() != Some(&s.id)));
@@ -292,12 +295,22 @@ impl AppState {
     }
 
     pub fn close_session(&mut self, host_tab_id: &str, session_id: &str) {
-        if let Some(tab) = self.host_tab(host_tab_id) {
-            if let Some(session) = tab.session(session_id) {
-                if let Some(side) = session.side_terminal_id.clone() {
-                    self.mgr.close(&side);
-                }
-            }
+        let aux_ids: Vec<String> = self
+            .host_tab(host_tab_id)
+            .and_then(|tab| tab.session(session_id))
+            .map(|session| {
+                session
+                    .aux_terminals
+                    .iter()
+                    .map(|a| a.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for aux_id in aux_ids {
+            self.mgr.close(&aux_id);
+            self.fm.remove(&aux_id);
+            self.quick.remove(&aux_id);
+            self.terminal_ui.remove(&aux_id);
         }
         self.mgr.close(session_id);
         self.fm.remove(session_id);
@@ -334,13 +347,17 @@ impl AppState {
             return;
         };
         self.mgr.close(session_id);
+        for aux in &session.aux_terminals {
+            self.mgr.close(&aux.id);
+            self.fm.remove(&aux.id);
+            self.quick.remove(&aux.id);
+            self.terminal_ui.remove(&aux.id);
+        }
         if let Some(s) = self.session_tab_mut(session_id) {
             s.status = SessionStatus::Connecting;
             s.error = None;
             s.terminal_path = None;
-            s.side_terminal_open = false;
-            s.side_terminal_id = None;
-            s.side_terminal_status = SessionStatus::Disconnected;
+            s.aux_terminals.clear();
         }
         self.start_connect(
             session_id,
@@ -380,42 +397,79 @@ impl AppState {
             .collect();
         for id in targets {
             self.mgr.close(&id);
+            let aux_ids: Vec<String> = self
+                .session_tab(&id)
+                .map(|(_, s)| s.aux_terminals.iter().map(|a| a.id.clone()).collect())
+                .unwrap_or_default();
+            for aux_id in aux_ids {
+                self.mgr.close(&aux_id);
+                self.fm.remove(&aux_id);
+                self.quick.remove(&aux_id);
+                self.terminal_ui.remove(&aux_id);
+            }
             if let Some(s) = self.session_tab_mut(&id) {
                 s.status = SessionStatus::Disconnected;
                 s.error = Some(reason.to_string());
-                s.side_terminal_open = false;
-                s.side_terminal_id = None;
-                s.side_terminal_status = SessionStatus::Disconnected;
+                s.aux_terminals.clear();
             }
         }
     }
 
-    pub fn toggle_side_terminal(&mut self, session_id: &str) {
+    /// Set the split layout for a session: `2` panes (1 auxiliary terminal) or
+    /// `4` panes (3 auxiliary terminals). Clicking the already-active layout
+    /// turns splitting off, keeping only the main terminal.
+    pub fn set_split_mode(&mut self, session_id: &str, panes: usize) {
         let Some(session) = self.session_tab(session_id).map(|(_, s)| s.clone()) else {
             return;
         };
-        if session.side_terminal_open {
-            if let Some(side) = session.side_terminal_id.clone() {
-                self.mgr.close(&side);
+        let target_aux = match panes {
+            2 => 1,
+            4 => 3,
+            _ => return,
+        };
+        let current = session.aux_terminals.len();
+        if current == target_aux {
+            for aux in &session.aux_terminals {
+                self.mgr.close(&aux.id);
+                self.fm.remove(&aux.id);
+                self.quick.remove(&aux.id);
+                self.terminal_ui.remove(&aux.id);
             }
             if let Some(s) = self.session_tab_mut(session_id) {
-                s.side_terminal_open = false;
-                s.side_terminal_id = None;
-                s.side_terminal_status = SessionStatus::Disconnected;
-                s.side_terminal_error = None;
+                s.aux_terminals.clear();
+            }
+            return;
+        }
+        if current > target_aux {
+            for aux in &session.aux_terminals[target_aux..] {
+                self.mgr.close(&aux.id);
+                self.fm.remove(&aux.id);
+                self.quick.remove(&aux.id);
+                self.terminal_ui.remove(&aux.id);
+            }
+            if let Some(s) = self.session_tab_mut(session_id) {
+                s.aux_terminals.truncate(target_aux);
             }
             return;
         }
 
-        let side_id = uuid::Uuid::new_v4().to_string();
+        let bookmark_id = session.bookmark_id.clone();
+        let mut new_ids = Vec::new();
         if let Some(s) = self.session_tab_mut(session_id) {
-            s.side_terminal_open = true;
-            s.side_terminal_id = Some(side_id.clone());
-            s.side_terminal_status = SessionStatus::Connecting;
-            s.side_terminal_error = None;
+            for _ in current..target_aux {
+                let id = uuid::Uuid::new_v4().to_string();
+                s.aux_terminals.push(AuxTerminal {
+                    id: id.clone(),
+                    status: SessionStatus::Connecting,
+                    error: None,
+                });
+                new_ids.push(id);
+            }
         }
-        self.fm.insert(side_id.clone(), FileManagerState::default());
-        self.start_connect(&side_id, &session.bookmark_id, None, None);
+        for id in new_ids {
+            self.fm.insert(id.clone(), FileManagerState::default());
+            self.start_connect(&id, &bookmark_id, None, None);
+        }
     }
 
     /// Record the cwd reported by the terminal. The remote panel decides on its
@@ -426,10 +480,13 @@ impl AppState {
         let mut bookmark_id = None;
         for tab in &mut self.host_tabs {
             for s in &mut tab.sessions {
-                if s.side_terminal_id.as_deref() == Some(backend_id) {
-                    s.side_terminal_open = true;
-                    s.side_terminal_status = SessionStatus::Connecting;
-                    s.side_terminal_error = None;
+                if let Some(aux) = s
+                    .aux_terminals
+                    .iter_mut()
+                    .find(|a| a.id == backend_id)
+                {
+                    aux.status = SessionStatus::Connecting;
+                    aux.error = None;
                     bookmark_id = Some(s.bookmark_id.clone());
                 }
             }

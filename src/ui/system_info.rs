@@ -7,18 +7,28 @@ use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind,
 
 const PAGE_SIZE: usize = 15;
 const MODAL_WIDTH: f32 = 720.0;
-const MODAL_HEIGHT: f32 = 460.0;
+const MODAL_HEIGHT: f32 = 520.0;
 
 pub fn parse_process_output(output: &str) -> Vec<Vec<String>> {
+    parse_process_output_impl(output, false)
+}
+
+/// Parse memory-list output with an extra RSS column (KiB from `ps`),
+/// converted to a compact MB/GB display string.
+pub fn parse_memory_output(output: &str) -> Vec<Vec<String>> {
+    parse_process_output_impl(output, true)
+}
+
+fn parse_process_output_impl(output: &str, with_rss: bool) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for line in output.trim().lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        // `PID VALUE COMMAND rest-of-args`
+        // `PID VALUE [RSS] COMMAND rest-of-args`
         let mut parts = trimmed.split_whitespace();
-        let (Some(pid), Some(value), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
+        let (Some(pid), Some(value)) = (parts.next(), parts.next()) else {
             continue;
         };
         if !pid.chars().all(|c| c.is_ascii_digit()) {
@@ -27,6 +37,20 @@ pub fn parse_process_output(output: &str) -> Vec<Vec<String>> {
         if !value.chars().all(|c| c.is_ascii_digit() || c == '.') {
             continue;
         }
+        let rss = if with_rss {
+            let Some(rss) = parts.next() else {
+                continue;
+            };
+            if !rss.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            Some(rss.to_string())
+        } else {
+            None
+        };
+        let Some(name) = parts.next() else {
+            continue;
+        };
         let rest: Vec<&str> = parts.collect();
         let path = rest.join(" ");
         let path = if path.is_empty() || path.starts_with('[') {
@@ -34,14 +58,45 @@ pub fn parse_process_output(output: &str) -> Vec<Vec<String>> {
         } else {
             path
         };
-        rows.push(vec![
-            pid.to_string(),
-            value.to_string(),
-            name.to_string(),
-            path,
-        ]);
+        let mut row = vec![pid.to_string(), value.to_string()];
+        if let Some(rss) = rss {
+            row.push(format_rss_kb(&rss));
+        }
+        row.push(name.to_string());
+        row.push(path);
+        rows.push(row);
     }
     rows
+}
+
+fn format_rss_kb(rss_kb: &str) -> String {
+    let kb: f64 = rss_kb.parse().unwrap_or(0.0);
+    let mb = kb / 1024.0;
+    if mb >= 1024.0 {
+        format!("{:.2}G", mb / 1024.0)
+    } else {
+        format!("{:.1}M", mb)
+    }
+}
+
+/// Filter process rows by a case-insensitive substring of the program name,
+/// executable path, or arguments (the parsed row's last two columns).
+pub fn filter_process_rows<'a>(
+    rows: &'a [Vec<String>],
+    query: &str,
+) -> Vec<&'a Vec<String>> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return rows.iter().collect();
+    }
+    rows.iter()
+        .filter(|row| {
+            row.iter()
+                .rev()
+                .take(2)
+                .any(|field| field.to_lowercase().contains(&q))
+        })
+        .collect()
 }
 
 pub fn parse_disk_output(output: &str) -> Vec<Vec<String>> {
@@ -96,7 +151,7 @@ pub fn parse_history(output: &str) -> Vec<String> {
 }
 
 pub fn show(ui: &mut Ui, app: &mut AppState) {
-    let Some(state) = app.system_info.clone() else {
+    let Some(mut state) = app.system_info.clone() else {
         return;
     };
     let screen = ui.ctx().input(|i| i.viewport_rect());
@@ -237,20 +292,64 @@ pub fn show(ui: &mut Ui, app: &mut AppState) {
     }
 
     let is_disk = state.kind == SystemInfoKind::Disk;
-    let headers: Vec<&str> = if is_disk {
-        vec!["文件系统", "总容量", "已用", "可用", "使用率", "挂载点"]
-    } else {
-        vec!["PID", if state.kind == SystemInfoKind::Cpu { "CPU%" } else { "内存%" }, "程序名称", "执行路径 / 参数"]
+    let headers: Vec<&str> = match state.kind {
+        SystemInfoKind::Disk => {
+            vec!["文件系统", "总容量", "已用", "可用", "使用率", "挂载点"]
+        }
+        SystemInfoKind::Cpu => vec!["PID", "CPU%", "程序名称", "执行路径 / 参数"],
+        SystemInfoKind::Memory => vec![
+            "PID",
+            "内存%",
+            "实际占用",
+            "程序名称",
+            "执行路径 / 参数",
+        ],
     };
-
-    let total_pages = state.rows.len().div_ceil(PAGE_SIZE).max(1);
-    let current = state.page.min(total_pages - 1);
-    let start = current * PAGE_SIZE;
-    let page_rows = &state.rows[start..(start + PAGE_SIZE).min(state.rows.len())];
 
     let row_height = 24.0;
     let header_height = 26.0;
-    let table_top = body.top() + 4.0;
+    let search_band = if is_disk { 0.0 } else { 42.0 };
+    let table_top = body.top() + 4.0 + search_band;
+
+    if !is_disk {
+        let search_rect = Rect::from_min_size(
+            Pos2::new(body.left() + 8.0, body.top() + 6.0),
+            Vec2::new(body.width() - 16.0, 30.0),
+        );
+        let mut search_ui = ui.new_child(egui::UiBuilder::new().max_rect(search_rect));
+        let previous_search = state.search.clone();
+        widgets::text_input_ext(
+            &mut search_ui,
+            &mut state.search,
+            "搜索程序名 / 执行路径 / 参数...",
+            search_rect.width(),
+            false,
+            Some(crate::icons::MAGNIFYING_GLASS),
+        );
+        if state.search != previous_search {
+            state.page = 0;
+            if let Some(s) = app.system_info.as_mut() {
+                s.search = state.search.clone();
+                s.page = 0;
+            }
+        }
+    }
+
+    let filtered_rows = if is_disk {
+        state.rows.iter().collect::<Vec<_>>()
+    } else {
+        filter_process_rows(&state.rows, &state.search)
+    };
+
+    let available_rows_h =
+        (body.bottom() - 2.0 - (table_top + header_height)).max(0.0);
+    let per_page =
+        ((available_rows_h / row_height).floor() as usize).clamp(1, PAGE_SIZE);
+    let total_pages = filtered_rows.len().div_ceil(per_page).max(1);
+    let current = state.page.min(total_pages - 1);
+    let start = current * per_page;
+    let end = (start + per_page).min(filtered_rows.len());
+    let page_rows = &filtered_rows[start..end];
 
     // Header row
     painter.rect_filled(
@@ -263,9 +362,32 @@ pub fn show(ui: &mut Ui, app: &mut AppState) {
     );
 
     let col_count = headers.len();
-    let col_width = (body.width() - 16.0) / col_count as f32;
+    let table_width = body.width() - 16.0;
+    let col_widths: Vec<f32> = match state.kind {
+        SystemInfoKind::Disk => {
+            vec![table_width / col_count as f32; col_count]
+        }
+        SystemInfoKind::Cpu => {
+            [0.16, 0.16, 0.28, 0.40]
+                .iter()
+                .map(|f| table_width * f)
+                .collect()
+        }
+        SystemInfoKind::Memory => {
+            [0.11, 0.11, 0.16, 0.24, 0.38]
+                .iter()
+                .map(|f| table_width * f)
+                .collect()
+        }
+    };
+    let mut col_x = Vec::with_capacity(col_count);
+    let mut acc = 0.0;
+    for width in &col_widths {
+        col_x.push(acc);
+        acc += width;
+    }
     for (i, h) in headers.iter().enumerate() {
-        let x = body.left() + 8.0 + i as f32 * col_width + 8.0;
+        let x = body.left() + 8.0 + col_x[i] + 8.0;
         painter.text(
             Pos2::new(x, table_top + header_height * 0.5),
             Align2::LEFT_CENTER,
@@ -300,7 +422,9 @@ pub fn show(ui: &mut Ui, app: &mut AppState) {
             Stroke::new(1.0, Color32::from_rgba_premultiplied(4, 6, 13, 12)),
         );
         for (ci, cell) in row.iter().enumerate() {
-            let x = row_rect.left() + ci as f32 * col_width + 8.0;
+            let cell_x = row_rect.left() + col_x[ci];
+            let cell_w = col_widths[ci];
+            let x = cell_x + 8.0;
             let color = if is_disk && ci == 4 {
                 let pct: f32 = cell.trim_end_matches('%').parse().unwrap_or(0.0);
                 if pct > 80.0 { theme::ERROR } else { theme::TEXT_SECONDARY }
@@ -314,7 +438,7 @@ pub fn show(ui: &mut Ui, app: &mut AppState) {
             } else {
                 theme::font_mono(theme::TEXT_XS - 1.0)
             };
-            let text = theme::truncate(&painter, cell, &font, col_width - 14.0);
+            let text = theme::truncate(&painter, cell, &font, cell_w - 14.0);
             painter.text(
                 Pos2::new(x, row_rect.center().y),
                 Align2::LEFT_CENTER,
@@ -322,8 +446,62 @@ pub fn show(ui: &mut Ui, app: &mut AppState) {
                 font,
                 color,
             );
+            if !is_disk && ci == col_count - 1 {
+                let cell_rect = Rect::from_min_size(
+                    Pos2::new(cell_x, row_rect.top()),
+                    Vec2::new(cell_w, row_height),
+                );
+                let row_id = row.first().map(|s| s.as_str()).unwrap_or("");
+                let resp = ui.interact(
+                    cell_rect,
+                    ui.id().with(("sysinfo-args", current, ri, row_id)),
+                    Sense::hover(),
+                );
+                let mut tip = egui::Tooltip::for_enabled(&resp);
+                let frame = egui::Frame::popup(ui.style())
+                    .fill(theme::BG_CARD)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                    .inner_margin(egui::Margin::same(10));
+                tip.popup = tip.popup.frame(frame);
+                tip.show(|ui| {
+                    ui.set_max_width(500.0);
+                    ui.label(
+                        egui::RichText::new("执行路径 / 参数")
+                            .size(theme::TEXT_XS - 1.0)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(cell.as_str())
+                                .font(theme::font_mono(theme::TEXT_XS))
+                                .color(theme::TEXT_SECONDARY),
+                        )
+                        .wrap(),
+                    );
+                });
+            }
         }
         y += row_height;
+    }
+
+    if page_rows.is_empty() {
+        let empty_text = if !is_disk && !state.search.trim().is_empty() {
+            "未找到匹配进程"
+        } else {
+            "暂无数据"
+        };
+        painter.text(
+            Pos2::new(
+                body.center().x,
+                (table_top + header_height + body.bottom() - 2.0) * 0.5,
+            ),
+            Align2::CENTER_CENTER,
+            empty_text,
+            theme::f_xs(),
+            theme::TEXT_MUTED,
+        );
     }
 
     // ── Footer ───────────────────────────────────────────────────────────────
@@ -338,15 +516,26 @@ pub fn show(ui: &mut Ui, app: &mut AppState) {
         ],
         Stroke::new(1.0, Color32::from_rgba_premultiplied(26, 41, 65, 46)),
     );
-    painter.text(
-        Pos2::new(footer.left() + 16.0, footer.center().y),
-        Align2::LEFT_CENTER,
+    let footer_text = if !is_disk && !state.search.trim().is_empty() {
+        format!(
+            "共 {} 条 · 匹配 {} 条 · 第 {} / {} 页",
+            state.rows.len(),
+            filtered_rows.len(),
+            current + 1,
+            total_pages
+        )
+    } else {
         format!(
             "共 {} 条 · 第 {} / {} 页",
             state.rows.len(),
             current + 1,
             total_pages
-        ),
+        )
+    };
+    painter.text(
+        Pos2::new(footer.left() + 16.0, footer.center().y),
+        Align2::LEFT_CENTER,
+        footer_text,
         theme::f_xs(),
         theme::TEXT_MUTED,
     );

@@ -95,7 +95,7 @@ pub const COMMAND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
 pub const CPU_CMD: &str =
     "ps -eo pid,pcpu,comm,args | awk 'NR==1{next} {print}' | sort -k2 -nr | head -n 100";
 pub const MEM_CMD: &str =
-    "ps -eo pid,pmem,comm,args | awk 'NR==1{next} {print}' | sort -k2 -nr | head -n 100";
+    "ps -eo pid,pmem,rss,comm,args | awk 'NR==1{next} {print}' | sort -k2 -nr | head -n 100";
 pub const DISK_CMD: &str = "df -h";
 pub const HISTORY_CMD: &str =
     "cat ~/.zsh_history 2>/dev/null || cat ~/.bash_history 2>/dev/null || echo \"\"";
@@ -193,6 +193,7 @@ pub fn show(ui: &mut Ui, app: &mut AppState, session_id: &str, term_rect: Rect) 
                         error: None,
                         rows: Vec::new(),
                         page: 0,
+                        search: String::new(),
                     });
                     let request = app.mgr.request_id();
                     app.mgr.query(request, session_id, cmd.to_string());

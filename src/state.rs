@@ -25,6 +25,13 @@ pub const FM_BAR_HEIGHT: f32 = 28.0;
 // ── Session / host tabs ──────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
+pub struct AuxTerminal {
+    pub id: String,
+    pub status: SessionStatus,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct SessionTab {
     pub id: String,
     pub title: String,
@@ -38,10 +45,8 @@ pub struct SessionTab {
     /// Current working directory reported by the terminal.
     pub terminal_path: Option<String>,
     pub fm_open: bool,
-    pub side_terminal_open: bool,
-    pub side_terminal_id: Option<String>,
-    pub side_terminal_status: SessionStatus,
-    pub side_terminal_error: Option<String>,
+    /// Extra split terminals (0 = single pane, 1 = 2 panes, 3 = 4 panes).
+    pub aux_terminals: Vec<AuxTerminal>,
     /// Wall-clock ms when the tab was created (drives the fade-in animation).
     pub created_at_ms: f64,
     /// True while the remote `tar` capability probe has not finished.
@@ -62,10 +67,7 @@ impl SessionTab {
             remote_path: "/".into(),
             terminal_path: None,
             fm_open: false,
-            side_terminal_open: false,
-            side_terminal_id: None,
-            side_terminal_status: SessionStatus::Disconnected,
-            side_terminal_error: None,
+            aux_terminals: Vec::new(),
             created_at_ms: now_ms(),
             tar_support: None,
         }
@@ -400,6 +402,7 @@ pub struct SystemInfoState {
     pub error: Option<String>,
     pub rows: Vec<Vec<String>>,
     pub page: usize,
+    pub search: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -509,7 +512,6 @@ pub struct AppState {
     /// Zero-based page of the Hosts modal list.
     pub hosts_page: usize,
     /// First-run callout pointing at the host-management button.
-    pub host_hint_visible: bool,
 
     /// Stars for the cosmic background, regenerated on resize.
     pub last_probe_ms: f64,
@@ -552,7 +554,6 @@ impl AppState {
             pending_cancel_done: Vec::new(),
             host_search: String::new(),
             hosts_page: 0,
-            host_hint_visible: true,
             last_probe_ms: 0.0,
             last_cwd_poll_ms: 0.0,
         }
@@ -633,12 +634,12 @@ impl AppState {
         None
     }
 
-    /// True when `backend_id` belongs to an auxiliary (side) terminal.
+    /// True when `backend_id` belongs to an auxiliary (split) terminal.
     pub fn is_side_terminal(&self, backend_id: &str) -> bool {
         self.host_tabs.iter().any(|t| {
             t.sessions
                 .iter()
-                .any(|s| s.side_terminal_id.as_deref() == Some(backend_id))
+                .any(|s| s.aux_terminals.iter().any(|a| a.id == backend_id))
         })
     }
 
@@ -656,14 +657,9 @@ impl AppState {
         }
         for tab in &mut self.host_tabs {
             for s in &mut tab.sessions {
-                if s.side_terminal_id.as_deref() == Some(backend_id) {
-                    s.side_terminal_status = status;
-                    s.side_terminal_error = error;
-                    if !matches!(status, SessionStatus::Connected | SessionStatus::Connecting) {
-                        // The pane cannot show anything useful once the backend
-                        // is gone; collapse it (same as the web client).
-                        s.side_terminal_open = false;
-                    }
+                if let Some(aux) = s.aux_terminals.iter_mut().find(|a| a.id == backend_id) {
+                    aux.status = status;
+                    aux.error = error;
                     return true;
                 }
             }

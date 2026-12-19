@@ -1,7 +1,7 @@
 //! Left host sidebar — `.host-sidebar` + `.host-sidebar-tab`.
 
 use crate::models::{HostReachability, SessionStatus};
-use crate::state::{now_ms, AppState};
+use crate::state::AppState;
 use crate::theme;
 use crate::widgets;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -170,7 +170,6 @@ pub fn show(ui: &mut Ui, app: &mut AppState, rect: Rect) {
         );
     }
     if r.clicked() {
-        app.host_hint_visible = false;
         app.modal = crate::state::ModalKind::Hosts;
     }
 
@@ -219,142 +218,6 @@ pub fn show(ui: &mut Ui, app: &mut AppState, rect: Rect) {
         app.sidebar_collapsed = !collapsed;
     }
 
-    if !collapsed {
-        host_hint(ui, app, content, btn_rect, host_count);
-    }
-}
-
-/// First-run speech bubble above the host-management button. It disappears
-/// after the user opens the Hosts modal through the button or the bubble.
-fn host_hint(ui: &mut Ui, app: &mut AppState, content: Rect, anchor: Rect, host_count: usize) {
-    if !app.host_hint_visible {
-        return;
-    }
-
-    let text = if host_count == 0 {
-        "这里配置主机"
-    } else {
-        "你的主机在这里"
-    };
-    let font = theme::f_sm();
-    let painter = ui.painter().clone();
-    let max_w = (content.width() - 4.0).max(48.0);
-    let icon_size = 13.0;
-    let gap = 7.0;
-    let pad_x = 12.0;
-    let label = theme::truncate(
-        &painter,
-        text,
-        &font,
-        (max_w - pad_x * 2.0 - icon_size - gap).max(20.0),
-    );
-    let text_w = painter
-        .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
-        .size()
-        .x;
-    let w = (text_w + icon_size + gap + pad_x * 2.0).min(max_w);
-    let h = 34.0;
-    let cx = anchor.center().x.clamp(
-        content.left() + w * 0.5 + 2.0,
-        content.right() - w * 0.5 - 2.0,
-    );
-    let bubble = Rect::from_center_size(
-        Pos2::new(cx, anchor.top() - 13.0 - h * 0.5),
-        Vec2::new(w, h),
-    );
-
-    let response = ui
-        .interact(bubble, ui.id().with("hosts-hint"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hovered = response.hovered();
-    let (fill, border_color) = if hovered {
-        (
-            Color32::from_rgba_premultiplied(26, 66, 126, 226),
-            Color32::from_rgba_unmultiplied(140, 200, 255, 190),
-        )
-    } else {
-        (
-            Color32::from_rgba_premultiplied(18, 48, 96, 210),
-            Color32::from_rgba_unmultiplied(106, 181, 255, 130),
-        )
-    };
-    let border = Stroke::new(1.0, border_color);
-    let radius = 10;
-
-    // Soft glow + translucent glass fill + a thin top sheen. The fill stays
-    // partially transparent so the sidebar shows through instead of reading as
-    // a flat, solid sticker.
-    theme::glow(
-        &painter,
-        bubble,
-        radius,
-        theme::ACCENT,
-        if hovered { 0.5 } else { 0.3 },
-    );
-    painter.rect_filled(bubble, CornerRadius::same(radius), fill);
-    painter.rect_stroke(
-        bubble,
-        CornerRadius::same(radius),
-        border,
-        StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(bubble.left() + 12.0, bubble.top() + 1.0),
-            Pos2::new(bubble.right() - 12.0, bubble.top() + 1.0),
-        ],
-        Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(190, 225, 255, if hovered { 85 } else { 55 }),
-        ),
-    );
-
-    // The tail needs an opaque fill: a translucent one lets the bubble's bottom
-    // border and glow show through as a faint horizontal line at the base. The
-    // opaque colour approximates the glass fill composited over the sidebar.
-    let tail_color = if hovered {
-        Color32::from_rgb(27, 70, 133)
-    } else {
-        Color32::from_rgb(20, 53, 106)
-    };
-    let bottom = bubble.bottom();
-    let tail_fill = vec![
-        Pos2::new(cx - 7.0, bottom - 1.0),
-        Pos2::new(cx + 7.0, bottom - 1.0),
-        Pos2::new(cx + 7.0, bottom),
-        Pos2::new(cx, bottom + 7.0),
-        Pos2::new(cx - 7.0, bottom),
-    ];
-    painter.add(egui::Shape::convex_polygon(
-        tail_fill,
-        tail_color,
-        Stroke::NONE,
-    ));
-    let tip = Pos2::new(cx, bottom + 7.0);
-    painter.line_segment([Pos2::new(cx - 7.0, bottom), tip], border);
-    painter.line_segment([Pos2::new(cx + 7.0, bottom), tip], border);
-
-    // Small terminal glyph + label, centred as one group.
-    let content_left = bubble.left() + pad_x;
-    widgets::icon(
-        &painter,
-        Pos2::new(content_left + icon_size * 0.5, bubble.center().y),
-        icon_size,
-        crate::icons::TERMINAL,
-        Color32::from_rgba_unmultiplied(150, 200, 255, 230),
-    );
-    painter.text(
-        Pos2::new(content_left + icon_size + gap, bubble.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
-        theme::TEXT_PRIMARY,
-    );
-
-    if response.clicked() {
-        app.host_hint_visible = false;
-        app.modal = crate::state::ModalKind::Hosts;
-    }
 }
 
 fn host_tab_row(ui: &mut Ui, app: &mut AppState, tab_id: &str, index: usize, collapsed: bool) {
@@ -370,7 +233,6 @@ fn host_tab_row(ui: &mut Ui, app: &mut AppState, tab_id: &str, index: usize, col
         .get(&host_id)
         .map(|r| *r == HostReachability::Unreachable)
         .unwrap_or(false);
-    let flashing = app.host_probe_flash.contains_key(&host_id);
     let accent = app
         .bookmark(&host_id)
         .map(|b| b.accent())
@@ -460,16 +322,6 @@ fn host_tab_row(ui: &mut Ui, app: &mut AppState, tab_id: &str, index: usize, col
     if status == SessionStatus::Connected && !unreachable {
         widgets::status_dot(&painter, dot_center, dot_size * 0.5, Color32::TRANSPARENT);
     }
-    if flashing && !unreachable {
-        let t = ((now_ms() % 420.0) / 420.0) as f32;
-        let s = 1.0 + 0.35 * (1.0 - t);
-        painter.rect_stroke(
-            Rect::from_center_size(dot_center, Vec2::splat(dot_size * s)),
-            CornerRadius::same(theme::RADIUS_XS),
-            Stroke::new(1.5, theme::SUCCESS),
-            StrokeKind::Outside,
-        );
-    }
     painter.text(
         dot_center,
         Align2::CENTER_CENTER,
@@ -526,7 +378,6 @@ fn host_tab_row(ui: &mut Ui, app: &mut AppState, tab_id: &str, index: usize, col
     }
 
     if response.clicked() {
-        app.host_hint_visible = false;
         app.set_active_host_tab(tab_id);
     }
 }

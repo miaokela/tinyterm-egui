@@ -225,10 +225,16 @@ impl TinyTermApp {
                 info.loading = false;
                 match result {
                     Ok(output) => {
-                        info.rows = if info.kind == SystemInfoKind::Disk {
-                            ui::system_info::parse_disk_output(&output)
-                        } else {
-                            ui::system_info::parse_process_output(&output)
+                        info.rows = match info.kind {
+                            SystemInfoKind::Disk => {
+                                ui::system_info::parse_disk_output(&output)
+                            }
+                            SystemInfoKind::Memory => {
+                                ui::system_info::parse_memory_output(&output)
+                            }
+                            SystemInfoKind::Cpu => {
+                                ui::system_info::parse_process_output(&output)
+                            }
                         };
                         info.page = 0;
                         info.error = None;
@@ -397,8 +403,55 @@ impl TinyTermApp {
             theme::TERMINAL_BG,
         );
 
-        // Side terminal split
-        if session.side_terminal_open {
+        // Terminal split layouts: 1 pane, 2 columns, or a 2×2 grid.
+        let aux = &session.aux_terminals;
+        let divider_color = Color32::from_rgba_premultiplied(38, 61, 97, 46);
+        if aux.len() >= 3 {
+            let gap = 6.0;
+            let half_w = ((inner.width() - gap) * 0.5).max(0.0);
+            let half_h = ((inner.height() - gap) * 0.5).max(0.0);
+            let tl = Rect::from_min_size(inner.min, Vec2::new(half_w, half_h));
+            let tr = Rect::from_min_size(
+                Pos2::new(inner.left() + half_w + gap, inner.top()),
+                Vec2::new(half_w, half_h),
+            );
+            let bl = Rect::from_min_size(
+                Pos2::new(inner.left(), inner.top() + half_h + gap),
+                Vec2::new(half_w, half_h),
+            );
+            let br = Rect::from_min_size(
+                Pos2::new(inner.left() + half_w + gap, inner.top() + half_h + gap),
+                Vec2::new(half_w, half_h),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(inner.center().x, inner.top()),
+                    Pos2::new(inner.center().x, inner.bottom()),
+                ],
+                Stroke::new(1.0, divider_color),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(inner.left(), inner.center().y),
+                    Pos2::new(inner.right(), inner.center().y),
+                ],
+                Stroke::new(1.0, divider_color),
+            );
+            ui::terminal_view::show(
+                ui,
+                &mut self.state,
+                tl,
+                ui::terminal_view::TerminalPane {
+                    backend_id: &session.id,
+                    status: session.status,
+                    error: session.error.as_deref(),
+                    show_quick_actions: true,
+                },
+            );
+            show_aux_pane(ui, &mut self.state, tr, &aux[0]);
+            show_aux_pane(ui, &mut self.state, bl, &aux[1]);
+            show_aux_pane(ui, &mut self.state, br, &aux[2]);
+        } else if let Some(first) = aux.first() {
             let half = (inner.width() - 6.0) * 0.5;
             let main_rect = Rect::from_min_size(inner.min, Vec2::new(half, inner.height()));
             let side_rect = Rect::from_min_size(
@@ -410,7 +463,7 @@ impl TinyTermApp {
                     Pos2::new(side_rect.left() - 3.0, side_rect.top()),
                     Pos2::new(side_rect.left() - 3.0, side_rect.bottom()),
                 ],
-                Stroke::new(1.0, Color32::from_rgba_premultiplied(38, 61, 97, 46)),
+                Stroke::new(1.0, divider_color),
             );
             ui::terminal_view::show(
                 ui,
@@ -420,48 +473,10 @@ impl TinyTermApp {
                     backend_id: &session.id,
                     status: session.status,
                     error: session.error.as_deref(),
+                    show_quick_actions: true,
                 },
             );
-            match session.side_terminal_status {
-                SessionStatus::Connected => {
-                    let side_id = session.side_terminal_id.clone().unwrap_or_default();
-                    ui::terminal_view::show(
-                        ui,
-                        &mut self.state,
-                        side_rect,
-                        ui::terminal_view::TerminalPane {
-                            backend_id: &side_id,
-                            status: session.side_terminal_status,
-                            error: session.side_terminal_error.as_deref(),
-                        },
-                    );
-                }
-                SessionStatus::Connecting => {
-                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(side_rect));
-                    child.vertical_centered(|ui| {
-                        ui.add_space((side_rect.height() * 0.5 - 16.0).max(0.0));
-                        crate::widgets::loading_blocks(ui, ui.input(|i| i.time) as f32, 1.4);
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new("正在打开辅助终端...")
-                                .size(theme::TEXT_XS)
-                                .color(Color32::from_rgba_premultiplied(200, 210, 255, 184)),
-                        );
-                    });
-                }
-                _ => {
-                    ui.painter().text(
-                        side_rect.center(),
-                        Align2::CENTER_CENTER,
-                        session
-                            .side_terminal_error
-                            .clone()
-                            .unwrap_or_else(|| "辅助终端打开失败".into()),
-                        theme::f_xs(),
-                        Color32::from_rgb(0xff, 0x8f, 0x8f),
-                    );
-                }
-            }
+            show_aux_pane(ui, &mut self.state, side_rect, first);
         } else {
             ui::terminal_view::show(
                 ui,
@@ -471,6 +486,7 @@ impl TinyTermApp {
                     backend_id: &session.id,
                     status: session.status,
                     error: session.error.as_deref(),
+                    show_quick_actions: true,
                 },
             );
         }
@@ -595,6 +611,53 @@ impl TinyTermApp {
 
 /// Draw the TinyTerm logo centred in `circle`, scaled to `fraction` of its
 /// diameter. Falls back to a text glyph if the texture failed to load.
+fn show_aux_pane(
+    ui: &mut egui::Ui,
+    app: &mut AppState,
+    rect: Rect,
+    aux: &crate::state::AuxTerminal,
+) {
+    match aux.status {
+        SessionStatus::Connected => {
+            ui::terminal_view::show(
+                ui,
+                app,
+                rect,
+                ui::terminal_view::TerminalPane {
+                    backend_id: &aux.id,
+                    status: aux.status,
+                    error: aux.error.as_deref(),
+                    show_quick_actions: false,
+                },
+            );
+        }
+        SessionStatus::Connecting => {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            child.vertical_centered(|ui| {
+                ui.add_space((rect.height() * 0.5 - 16.0).max(0.0));
+                crate::widgets::loading_blocks(ui, ui.input(|i| i.time) as f32, 1.4);
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("正在打开辅助终端...")
+                        .size(theme::TEXT_XS)
+                        .color(Color32::from_rgba_premultiplied(200, 210, 255, 184)),
+                );
+            });
+        }
+        _ => {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                aux.error
+                    .clone()
+                    .unwrap_or_else(|| "辅助终端打开失败".into()),
+                theme::f_xs(),
+                Color32::from_rgb(0xff, 0x8f, 0x8f),
+            );
+        }
+    }
+}
+
 fn draw_logo(
     painter: &egui::Painter,
     logo: Option<&egui::TextureHandle>,

@@ -23,6 +23,9 @@ pub struct TerminalPane<'a> {
     pub backend_id: &'a str,
     pub status: SessionStatus,
     pub error: Option<&'a str>,
+    /// Only the primary terminal pane renders the top-right quick-actions
+    /// toolbar; split panes hide their duplicate copy.
+    pub show_quick_actions: bool,
 }
 
 pub fn show(ui: &mut Ui, app: &mut AppState, rect: Rect, pane: TerminalPane<'_>) {
@@ -64,7 +67,7 @@ pub fn show(ui: &mut Ui, app: &mut AppState, rect: Rect, pane: TerminalPane<'_>)
     }
 
     // Quick-actions toolbar (only while connected).
-    if status == SessionStatus::Connected {
+    if status == SessionStatus::Connected && pane.show_quick_actions {
         crate::ui::quick_actions::show(ui, app, &session_id, rect);
     }
 }

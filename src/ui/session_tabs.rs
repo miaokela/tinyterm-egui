@@ -4,7 +4,7 @@ use crate::models::SessionStatus;
 use crate::state::{AppState, HostTab, ADD_SESSION_MIN_LOADING_MS};
 use crate::theme;
 use crate::widgets;
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 const TAB_MIN_WIDTH: f32 = 96.0;
 const TAB_MAX_WIDTH: f32 = 192.0;
@@ -32,10 +32,14 @@ pub fn show(ui: &mut Ui, app: &mut AppState, rect: Rect, tab: &HostTab) {
         widgets::OpenSide::Bottom,
     );
 
-    let side_btn_size = 28.0;
+    let split_btn_size = 18.0;
+    let split_gap = 1.0;
+    let split_pad = 1.5;
+    let split_group_w = split_btn_size * 2.0 + split_gap + split_pad * 2.0;
+    let split_group_h = split_btn_size + split_pad * 2.0;
     let tabs_area = Rect::from_min_max(
         Pos2::new(rect.left() + 4.0, rect.top()),
-        Pos2::new(rect.right() - 4.0 - side_btn_size - 6.0, rect.bottom()),
+        Pos2::new(rect.right() - 4.0 - split_group_w - 6.0, rect.bottom()),
     );
 
     // ── Tabs ─────────────────────────────────────────────────────────────────
@@ -116,54 +120,145 @@ pub fn show(ui: &mut Ui, app: &mut AppState, rect: Rect, tab: &HostTab) {
             ui.add_space(4.0);
         });
 
-    // ── Side-terminal toggle ─────────────────────────────────────────────────
+    // ── Split layout buttons: 2 panes / 4 panes ──────────────────────────────
     if !tab.sessions.is_empty() {
         let active_session = tab.active();
-        let side_open = active_session.map(|s| s.side_terminal_open).unwrap_or(false);
-        let busy = active_session
-            .map(|s| s.side_terminal_status == SessionStatus::Connecting)
+        let aux_count = active_session
+            .map(|s| s.aux_terminals.len())
+            .unwrap_or(0);
+        let connecting = active_session
+            .map(|s| {
+                s.aux_terminals
+                    .iter()
+                    .any(|a| a.status == SessionStatus::Connecting)
+            })
             .unwrap_or(false);
-        let btn_rect = Rect::from_center_size(
-            Pos2::new(rect.right() - 4.0 - side_btn_size * 0.5, rect.center().y),
-            Vec2::splat(side_btn_size),
+        let group_rect = Rect::from_min_size(
+            Pos2::new(
+                rect.right() - 4.0 - split_group_w,
+                rect.center().y - split_group_h * 0.5,
+            ),
+            Vec2::new(split_group_w, split_group_h),
         );
-        let r = ui.interact(btn_rect, ui.id().with(("side-term", &tab.id)), Sense::click());
         let painter = ui.painter();
-        if r.hovered() {
-            painter.rect_filled(
-                btn_rect,
-                CornerRadius::same(theme::RADIUS_SM),
-                Color32::from_rgba_premultiplied(22, 49, 96, 120),
+        painter.rect_filled(
+            group_rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            theme::BG_INPUT,
+        );
+        painter.rect_stroke(
+            group_rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.0, theme::BORDER),
+            StrokeKind::Inside,
+        );
+
+        let session_id = active_session.map(|s| s.id.clone()).unwrap_or_default();
+        for (idx, (panes, target_aux, four)) in
+            [(2usize, 1usize, false), (4usize, 3usize, true)]
+                .into_iter()
+                .enumerate()
+        {
+            let btn_rect = Rect::from_min_size(
+                Pos2::new(
+                    group_rect.left() + split_pad
+                        + idx as f32 * (split_btn_size + split_gap),
+                    group_rect.top() + split_pad,
+                ),
+                Vec2::splat(split_btn_size),
             );
-        }
-        let color = if busy {
-            theme::TEXT_PRIMARY
-        } else if side_open {
-            Color32::from_rgba_premultiplied(85, 170, 119, 217)
-        } else if r.hovered() {
-            theme::TEXT_PRIMARY
-        } else {
-            Color32::from_rgba_premultiplied(107, 137, 168, 179)
-        };
-        if busy {
-            widgets::spinner(
-                painter,
-                btn_rect.center(),
-                7.0,
-                ui.input(|i| i.time) as f32,
-                color,
-            );
-        } else {
-            widgets::icon(painter, btn_rect.center(), 14.0, crate::icons::COLUMNS, color);
-        }
-        if r.clicked() {
-            if let Some(s) = tab.active() {
-                let sid = s.id.clone();
-                app.toggle_side_terminal(&sid);
+            let r = ui
+                .interact(
+                    btn_rect,
+                    ui.id().with(("split-mode", &tab.id, panes)),
+                    Sense::click(),
+                )
+                .on_hover_text(if four {
+                    "分屏为 4 个窗口"
+                } else {
+                    "分屏为 2 个窗口"
+                });
+            let active = aux_count == target_aux;
+            let busy = active && connecting;
+            let painter = ui.painter();
+            if active {
+                painter.rect_filled(
+                    btn_rect,
+                    CornerRadius::same(4),
+                    widgets::tint(theme::SUCCESS, 0.16),
+                );
+            } else if r.hovered() {
+                painter.rect_filled(
+                    btn_rect,
+                    CornerRadius::same(4),
+                    Color32::from_rgba_premultiplied(22, 49, 96, 120),
+                );
+            }
+            let color = if busy {
+                theme::TEXT_PRIMARY
+            } else if active {
+                Color32::from_rgba_premultiplied(85, 170, 119, 217)
+            } else if r.hovered() {
+                theme::TEXT_PRIMARY
+            } else {
+                Color32::from_rgba_premultiplied(107, 137, 168, 179)
+            };
+            if busy {
+                widgets::spinner(
+                    painter,
+                    btn_rect.center(),
+                    5.0,
+                    ui.input(|i| i.time) as f32,
+                    color,
+                );
+            } else {
+                split_icon(painter, btn_rect.center(), four, color);
+            }
+            if r.clicked() && !session_id.is_empty() {
+                app.set_split_mode(&session_id, panes);
             }
         }
     }
     let _ = x;
+}
+
+fn split_icon(painter: &egui::Painter, center: Pos2, four: bool, color: Color32) {
+    let size = 9.0;
+    let gap = 1.5;
+    let half = (size - gap) * 0.5;
+    let origin = Pos2::new(center.x - size * 0.5, center.y - size * 0.5);
+    if four {
+        for row in 0..2 {
+            for col in 0..2 {
+                let rect = Rect::from_min_size(
+                    Pos2::new(
+                        origin.x + col as f32 * (half + gap),
+                        origin.y + row as f32 * (half + gap),
+                    ),
+                    Vec2::splat(half),
+                );
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(1),
+                    Stroke::new(1.0, color),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+    } else {
+        for col in 0..2 {
+            let rect = Rect::from_min_size(
+                Pos2::new(origin.x + col as f32 * (half + gap), origin.y),
+                Vec2::new(half, size),
+            );
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(1),
+                Stroke::new(1.0, color),
+                StrokeKind::Inside,
+            );
+        }
+    }
 }
 
 /// Returns `true` when the tab was closed.
