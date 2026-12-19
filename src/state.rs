@@ -345,8 +345,11 @@ pub struct HostFormState {
     pub password: String,
     pub error: Option<String>,
     pub saving: bool,
-    /// Current page (three cards) in the Host form's account grid.
-    pub cred_page: usize,
+    /// Vertical scroll offset (px) of the Host form's account grid.
+    pub cred_scroll: f32,
+    /// Visible account-grid viewport from the last frame, used to intercept the
+    /// mouse wheel before background panels can consume it.
+    pub cred_grid_rect: Option<egui::Rect>,
 }
 
 #[derive(Debug, Clone, Default)]

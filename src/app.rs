@@ -639,6 +639,7 @@ impl eframe::App for TinyTermApp {
         self.pump_events();
 
         ui.set_clip_rect(ui.max_rect());
+        ui::hosts_modal::handle_cred_wheel(&ctx, &mut self.state);
         self.main_layout(ui);
 
         // ── Modals & overlays ────────────────────────────────────────────────

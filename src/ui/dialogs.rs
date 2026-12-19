@@ -207,11 +207,10 @@ pub fn apply_confirm(app: &mut AppState, action: ConfirmAction, _accepted: bool)
         ConfirmAction::DeleteCredential(id) => {
             app.delete_profile(&id);
             // If the deleted credential was selected in the Host form, drop the
-            // dangling selection and go back to the first account page.
+            // dangling selection.
             if let Some(form) = app.host_form.as_mut() {
                 if form.profile_id == id {
                     form.profile_id.clear();
-                    form.cred_page = 0;
                 }
             }
         }

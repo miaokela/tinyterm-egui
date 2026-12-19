@@ -9,14 +9,18 @@ use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind,
 const SHELL_WIDTH: f32 = 620.0;
 const SHELL_HEIGHT: f32 = 480.0;
 const FORM_WIDTH: f32 = 500.0;
-const FORM_HEIGHT: f32 = 560.0;
+const FORM_MIN_HEIGHT: f32 = 320.0;
+const HEADER_HEIGHT: f32 = 50.0;
+const BODY_TOP: f32 = 8.0;
+const BODY_SLACK: f32 = 3.0;
+const FOOTER_BAND: f32 = 56.0;
 const ROW_HEIGHT: f32 = 56.0;
 const ROW_GAP: f32 = 6.0;
 const PAGE_FOOTER_HEIGHT: f32 = 34.0;
 const CRED_COLUMNS: usize = 3;
-const CRED_CARD_HEIGHT: f32 = 46.0;
+const CRED_CARD_HEIGHT: f32 = 42.0;
 const CRED_GAP: f32 = 6.0;
-const CRED_PAGER_HEIGHT: f32 = 20.0;
+const CRED_VISIBLE_ROWS: usize = 2;
 
 pub fn show(ui: &mut Ui, app: &mut AppState) {
     if app.modal != ModalKind::Hosts && app.modal != ModalKind::HostForm {
@@ -35,6 +39,41 @@ pub fn show(ui: &mut Ui, app: &mut AppState) {
     if app.modal == ModalKind::HostForm {
         form(ui, app, screen);
     }
+}
+
+
+/// Consume mouse-wheel input over the Host form's account grid before the
+/// background panels are laid out, so their scroll areas cannot steal it.
+pub fn handle_cred_wheel(ctx: &egui::Context, app: &mut AppState) {
+    if app.modal != ModalKind::HostForm {
+        return;
+    }
+    let Some(rect) = app.host_form.as_ref().and_then(|f| f.cred_grid_rect) else {
+        return;
+    };
+    let hovered = ctx.input(|i| {
+        i.pointer
+            .interact_pos()
+            .is_some_and(|p| rect.contains(p))
+    });
+    if !hovered {
+        return;
+    }
+    let delta = ctx.input(|i| i.smooth_scroll_delta.y);
+    if delta == 0.0 {
+        return;
+    }
+    let count = app.profiles.len();
+    let rows = count.div_ceil(CRED_COLUMNS).max(1);
+    let max_h = CRED_CARD_HEIGHT * CRED_VISIBLE_ROWS as f32
+        + CRED_GAP * (CRED_VISIBLE_ROWS as f32 - 1.0);
+    let content_h = rows as f32 * CRED_CARD_HEIGHT
+        + rows.saturating_sub(1) as f32 * CRED_GAP;
+    let max_scroll = (content_h - max_h).max(0.0);
+    if let Some(form) = app.host_form.as_mut() {
+        form.cred_scroll = (form.cred_scroll - delta).clamp(0.0, max_scroll);
+    }
+    ctx.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
 }
 
 fn list(ui: &mut Ui, app: &mut AppState, screen: Rect) {
@@ -441,10 +480,278 @@ fn open_form(app: &mut AppState, host: &Bookmark, duplicate: bool) {
         password: String::new(),
         error: None,
         saving: false,
-        cred_page: 0,
+        cred_scroll: 0.0,
+        cred_grid_rect: None,
     });
     app.modal = ModalKind::HostForm;
 }
+
+fn form_fields(
+    ui: &mut Ui,
+    form: &mut HostFormState,
+    app: &mut AppState,
+    profiles: &[crate::models::Profile],
+    width: f32,
+    interactive: bool,
+) {
+    let full = width;
+    ui.set_width(full);
+    widgets::labelled(ui, "名称（可选）", false);
+    widgets::text_input(ui, &mut form.title, "My Production Server", full, false);
+
+    widgets::labelled(ui, "主机地址", true);
+    let host_w = full * 0.72;
+    let mut row = ui.horizontal(|ui| {
+        widgets::text_input(ui, &mut form.host, "192.168.1.1 / example.com", host_w - 8.0, false);
+        widgets::text_input(ui, &mut form.port, "22", full - host_w, false);
+    });
+    let _ = &mut row;
+
+    widgets::labelled(ui, "账号（可选）", false);
+    let creds = profiles;
+    let selected_cred = creds
+        .iter()
+        .find(|c| c.id == form.profile_id)
+        .cloned();
+    let mut open_cred_form = false;
+    let mut clear_selected = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let chip = widgets::chip_button(ui, "新增账号", true);
+        if chip.clicked() {
+            open_cred_form = true;
+        }
+        // Keep the current selection visible right next to the add
+        // button as a compact pill instead of reordering the grid.
+        if let Some(cred) = selected_cred.as_ref() {
+            let pill_max = (full - chip.rect.width() - 8.0).max(120.0);
+            if widgets::selected_account_pill(
+                ui,
+                if cred.is_key() { "KEY" } else { "PWD" },
+                &cred.title,
+                &cred.username,
+                pill_max,
+            ) {
+                clear_selected = true;
+            }
+        }
+    });
+    if interactive && clear_selected {
+        form.profile_id.clear();
+    }
+    if interactive && open_cred_form {
+        app.credential_form = Some(crate::state::CredentialFormState {
+            auth_type: "password".into(),
+            from_host_form: true,
+            ..Default::default()
+        });
+        app.modal = ModalKind::CredentialForm;
+    }
+    if creds.is_empty() {
+        ui.label(
+            egui::RichText::new("暂无账号，连接时将提示输入用户名和密码")
+                .size(theme::TEXT_XS)
+                .color(theme::TEXT_MUTED),
+        );
+    } else {
+        // Three cards per row, shown in list order. The grid scrolls
+        // vertically and never shows more than two rows at once.
+        let max_h = CRED_CARD_HEIGHT * CRED_VISIBLE_ROWS as f32
+            + CRED_GAP * (CRED_VISIBLE_ROWS as f32 - 1.0);
+        let overflows = creds.len() > CRED_COLUMNS * CRED_VISIBLE_ROWS;
+        let visibility = if overflows {
+            egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible
+        } else {
+            egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+        };
+        // Scroll this grid ourselves for the wheel so the parent form
+        // ScrollArea never swallows the gesture; dragging the scrollbar
+        // still goes through the ScrollArea state.
+        let rows = creds.len().div_ceil(CRED_COLUMNS);
+        let content_h = rows as f32 * CRED_CARD_HEIGHT
+            + rows.saturating_sub(1) as f32 * CRED_GAP;
+        let max_scroll = (content_h - max_h).max(0.0);
+        if interactive {
+            form.cred_scroll = form.cred_scroll.clamp(0.0, max_scroll);
+            let grid_start = ui.available_rect_before_wrap().min;
+            let grid_rect = Rect::from_min_size(
+                grid_start,
+                Vec2::new(full, max_h),
+            );
+            form.cred_grid_rect = if overflows {
+                Some(grid_rect.intersect(ui.clip_rect()))
+            } else {
+                None
+            };
+            if overflows && ui.rect_contains_pointer(grid_rect) {
+                let delta = ui.input(|i| i.smooth_scroll_delta.y);
+                if delta != 0.0 {
+                    form.cred_scroll =
+                        (form.cred_scroll - delta).clamp(0.0, max_scroll);
+                    ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+                }
+            }
+        }
+
+        ui.scope(|ui| {
+            // Subtle accent scrollbar: slim at rest, gently brighter on
+            // hover with a faint blue track instead of a dark slab.
+            let scroll = &mut ui.style_mut().spacing.scroll;
+            scroll.bar_width = 6.0;
+            scroll.floating_width = 4.0;
+            scroll.floating_allocated_width = 10.0;
+            scroll.dormant_handle_opacity = 0.62;
+            scroll.active_handle_opacity = 0.78;
+            scroll.interact_handle_opacity = 1.0;
+            scroll.dormant_background_opacity = 0.0;
+            scroll.active_background_opacity = 0.0;
+            scroll.interact_background_opacity = 0.12;
+            let style = ui.style_mut();
+            style.visuals.extreme_bg_color = theme::ACCENT;
+            style.visuals.widgets.inactive.fg_stroke.color = theme::ACCENT_LIGHT;
+            style.visuals.widgets.hovered.fg_stroke.color = theme::ACCENT_HOVER;
+            style.visuals.widgets.active.fg_stroke.color = theme::ACCENT;
+
+            let scroll_id = if interactive {
+                "host-form-creds"
+            } else {
+                "host-form-creds-measure"
+            };
+            let output = egui::ScrollArea::vertical()
+                .id_salt(scroll_id)
+                .max_height(max_h)
+                .auto_shrink([false, true])
+                .scroll_source(egui::containers::scroll_area::ScrollSource {
+                    mouse_wheel: false,
+                    ..Default::default()
+                })
+                .vertical_scroll_offset(if interactive { form.cred_scroll } else { 0.0 })
+                .scroll_bar_visibility(visibility)
+                .show(ui, |ui| {
+                    let avail = ui.available_width();
+                    ui.set_width(avail);
+                    ui.spacing_mut().item_spacing = Vec2::new(CRED_GAP, CRED_GAP);
+                    let card_w = ((avail - CRED_GAP * 2.0) / CRED_COLUMNS as f32)
+                        .floor()
+                        .max(40.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for cred in creds {
+                            let selected = form.profile_id == cred.id;
+                            let action = cred_card(
+                                ui,
+                                cred,
+                                selected,
+                                card_w,
+                                "host-form-cred",
+                            );
+                            if interactive {
+                                handle_cred_action(
+                                    action,
+                                    cred,
+                                    selected,
+                                    form,
+                                    app,
+                                );
+                            }
+                        }
+                    });
+                });
+            if interactive {
+                form.cred_scroll = output.state.offset.y;
+            }
+        });
+    }
+    if let Some(cred) = creds.iter().find(|c| c.id == form.profile_id) {
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "将使用用户名 {} ，认证方式：{}",
+                cred.username,
+                if cred.is_key() { "私钥" } else { "密码" }
+            ))
+            .size(theme::TEXT_XS)
+            .color(theme::TEXT_MUTED),
+        );
+    }
+
+    widgets::labelled(ui, "远程初始目录（可选）", false);
+    widgets::text_input(
+        ui,
+        &mut form.start_directory_remote,
+        "/home/user",
+        full,
+        false,
+    );
+
+    widgets::labelled(ui, "标签颜色", false);
+    let mut color = crate::models::parse_hex_color(&form.color)
+        .unwrap_or(Color32::from_rgb(0x7c, 0x5c, 0xbf));
+    let mut row = ui.horizontal_wrapped(|ui| {
+        let (r, _) = ui.allocate_exact_size(Vec2::new(46.0, 30.0), Sense::hover());
+        ui.painter().rect_filled(
+            r,
+            CornerRadius::same(theme::RADIUS_SM),
+            color,
+        );
+        ui.painter().rect_stroke(
+            r,
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.0, theme::BORDER),
+            StrokeKind::Inside,
+        );
+        let palette = [
+            Color32::from_rgb(0x7c, 0x5c, 0xbf),
+            Color32::from_rgb(0x2f, 0x7d, 0xff),
+            Color32::from_rgb(0x66, 0xc7, 0xd1),
+            Color32::from_rgb(0x57, 0xd8, 0xb2),
+            Color32::from_rgb(0x57, 0xe3, 0xa5),
+            Color32::from_rgb(0xe7, 0xc3, 0x6f),
+            Color32::from_rgb(0xf0, 0xa0, 0x40),
+            Color32::from_rgb(0xe0, 0x57, 0x5c),
+            Color32::from_rgb(0xe8, 0x6a, 0xa6),
+            Color32::from_rgb(0xc7, 0x92, 0xea),
+            Color32::from_rgb(0x8b, 0x9b, 0xb4),
+            Color32::from_rgb(0x5c, 0x6f, 0x91),
+        ];
+        for c in palette {
+            let (r, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+            ui.painter().rect_filled(r, CornerRadius::same(4), c);
+            if color == c {
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::same(4),
+                    Stroke::new(1.5, Color32::WHITE),
+                    StrokeKind::Inside,
+                );
+            }
+            if resp.clicked() {
+                color = c;
+            }
+        }
+    });
+    let _ = &mut row;
+    form.color = crate::models::color_to_hex(color);
+
+    widgets::labelled(ui, "备注", false);
+    widgets::text_input(ui, &mut form.description, "可选", full, false);
+
+    ui.add_space(6.0);
+    if let Some(err) = &form.error {
+        let (r, _) = ui.allocate_exact_size(Vec2::new(full, 26.0), Sense::hover());
+        ui.painter().rect_filled(
+            r,
+            CornerRadius::same(theme::RADIUS_XS),
+            Color32::from_rgba_premultiplied(33, 8, 8, 33),
+        );
+        ui.painter().text(
+            Pos2::new(r.left() + 10.0, r.center().y),
+            Align2::LEFT_CENTER,
+            err,
+            theme::f_xs(),
+            theme::ERROR,
+        );
+    }
+    ui.add_space(8.0);}
 
 fn form(ui: &mut Ui, app: &mut AppState, screen: Rect) {
     let Some(mut form) = app.host_form.clone() else {
@@ -452,7 +759,20 @@ fn form(ui: &mut Ui, app: &mut AppState, screen: Rect) {
         return;
     };
     let width = FORM_WIDTH.min(screen.width() - 40.0);
-    let height = FORM_HEIGHT.min(screen.height() - 60.0);
+    let body_width = width - 40.0;
+    let profiles = app.profiles.clone();
+    let mut probe_form = form.clone();
+    let content_height = widgets::measure_height(
+        ui,
+        body_width,
+        "host-form-measure",
+        |ui| {
+            form_fields(ui, &mut probe_form, app, &profiles, body_width, false);
+        },
+    );
+    let max_height = (screen.height() - 60.0).max(120.0);
+    let height = (HEADER_HEIGHT + BODY_TOP + content_height + BODY_SLACK + FOOTER_BAND)
+        .clamp(FORM_MIN_HEIGHT.min(max_height), max_height);
     let rect = Rect::from_center_size(screen.center(), Vec2::new(width, height));
     let painter = ui.painter().clone();
     painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_LG), theme::BG_CARD);
@@ -470,7 +790,7 @@ fn form(ui: &mut Ui, app: &mut AppState, screen: Rect) {
     } else {
         "新建 Host"
     };
-    let header = Rect::from_min_size(rect.min, Vec2::new(width, 50.0));
+    let header = Rect::from_min_size(rect.min, Vec2::new(width, HEADER_HEIGHT));
     painter.text(
         Pos2::new(header.left() + 20.0, header.center().y),
         Align2::LEFT_CENTER,
@@ -504,447 +824,21 @@ fn form(ui: &mut Ui, app: &mut AppState, screen: Rect) {
 
     // ── Body (scrollable) ────────────────────────────────────────────────────
     let body = Rect::from_min_max(
-        Pos2::new(rect.left() + 20.0, header.bottom() + 8.0),
-        Pos2::new(rect.right() - 20.0, rect.bottom() - 56.0),
+        Pos2::new(rect.left() + 20.0, header.bottom() + BODY_TOP),
+        Pos2::new(rect.right() - 20.0, rect.bottom() - FOOTER_BAND),
     );
     let mut scroll = ui.new_child(egui::UiBuilder::new().max_rect(body));
     egui::ScrollArea::vertical()
         .id_salt("host-form")
         .max_height(body.height())
-        // The form itself should not grow a visible scrollbar; it can still be
-        // wheel-scrolled when the content is taller than the shell.
+        // The form shell expands to its content; the hidden scrollbar is only
+        // needed as a fallback when the screen is too short.
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .scroll_source(egui::containers::scroll_area::ScrollSource::ALL)
         .auto_shrink([false, false])
         .show(&mut scroll, |ui| {
             let full = ui.available_width();
-            ui.set_width(full);
-            widgets::labelled(ui, "名称（可选）", false);
-            widgets::text_input(ui, &mut form.title, "My Production Server", full, false);
-
-            widgets::labelled(ui, "主机地址", true);
-            let host_w = full * 0.72;
-            let mut row = ui.horizontal(|ui| {
-                widgets::text_input(ui, &mut form.host, "192.168.1.1 / example.com", host_w - 8.0, false);
-                widgets::text_input(ui, &mut form.port, "22", full - host_w, false);
-            });
-            let _ = &mut row;
-
-            widgets::labelled(ui, "账号（可选）", false);
-            let mut open_cred_form = false;
-            ui.horizontal(|ui| {
-                if widgets::chip_button(ui, "新增账号", true).clicked() {
-                    open_cred_form = true;
-                }
-            });
-            if open_cred_form {
-                app.credential_form = Some(crate::state::CredentialFormState {
-                    auth_type: "password".into(),
-                    from_host_form: true,
-                    ..Default::default()
-                });
-                app.modal = ModalKind::CredentialForm;
-            }
-            let mut creds = app.profiles.clone();
-            // Keep the host's current account first so it is always visible on
-            // the first page, even when the list is filtered/paged.
-            creds.sort_by_key(|c| c.id.as_str() != form.profile_id.as_str());
-            if creds.is_empty() {
-                ui.label(
-                    egui::RichText::new("暂无账号，连接时将提示输入用户名和密码")
-                        .size(theme::TEXT_XS)
-                        .color(theme::TEXT_MUTED),
-                );
-            } else {
-                // Three cards per row, one row per page. Navigation is only
-                // left/right; the pager text and controls sit on the right.
-                let total_pages = creds.len().div_ceil(CRED_COLUMNS).max(1);
-                form.cred_page = form.cred_page.min(total_pages - 1);
-                let page = form.cred_page;
-                let start_idx = page * CRED_COLUMNS;
-                let end_idx = (start_idx + CRED_COLUMNS).min(creds.len());
-                let page_creds = &creds[start_idx..end_idx];
-                let grid_h = CRED_CARD_HEIGHT;
-
-                ui.allocate_ui_with_layout(
-                    Vec2::new(full, grid_h),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        let avail = ui.available_width();
-                        ui.set_width(avail);
-                        ui.spacing_mut().item_spacing = Vec2::new(CRED_GAP, CRED_GAP);
-                        let card_w = ((avail - CRED_GAP * 2.0) / CRED_COLUMNS as f32)
-                            .floor()
-                            .max(40.0);
-
-                        ui.horizontal_wrapped(|ui| {
-                            for cred in page_creds {
-                                let selected = form.profile_id == cred.id;
-                                let (r, resp) = ui.allocate_exact_size(
-                                    Vec2::new(card_w, CRED_CARD_HEIGHT),
-                                    Sense::click(),
-                                );
-                                let resp =
-                                    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                let painter = ui.painter();
-                                let radius = CornerRadius::same(theme::RADIUS_SM);
-                                painter.rect_filled(
-                                    r,
-                                    radius,
-                                    if selected {
-                                        widgets::tint(theme::ACCENT, 0.26)
-                                    } else if resp.hovered() {
-                                        widgets::tint(theme::ACCENT, 0.12)
-                                    } else {
-                                        Color32::from_rgba_premultiplied(11, 24, 46, 60)
-                                    },
-                                );
-                                if selected {
-                                    painter.rect_stroke(
-                                        r,
-                                        radius,
-                                        Stroke::new(
-                                            1.0,
-                                            widgets::tint(theme::ACCENT_LIGHT, 0.8),
-                                        ),
-                                        StrokeKind::Inside,
-                                    );
-                                    let bar = Rect::from_min_size(
-                                        Pos2::new(r.left(), r.top() + 4.0),
-                                        Vec2::new(3.0, r.height() - 8.0),
-                                    );
-                                    theme::glow(painter, bar, 2, theme::ACCENT, 0.9);
-                                    painter.rect_filled(
-                                        bar,
-                                        CornerRadius {
-                                            nw: 0,
-                                            sw: 0,
-                                            ne: 2,
-                                            se: 2,
-                                        },
-                                        theme::ACCENT_LIGHT,
-                                    );
-                                }
-
-                                let edit_rect = Rect::from_center_size(
-                                    Pos2::new(r.right() - 13.0, r.top() + 12.0),
-                                    Vec2::splat(18.0),
-                                );
-                                let r_edit = ui
-                                    .interact(
-                                        edit_rect,
-                                        ui.id().with(("host-form-cred-edit", &cred.id)),
-                                        Sense::click(),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if r_edit.hovered() {
-                                    painter.rect_filled(
-                                        edit_rect,
-                                        CornerRadius::same(6),
-                                        widgets::tint(theme::ACCENT, 0.16),
-                                    );
-                                }
-                                widgets::icon(
-                                    painter,
-                                    edit_rect.center(),
-                                    11.0,
-                                    crate::icons::PENCIL_SIMPLE,
-                                    if r_edit.hovered() {
-                                        theme::TEXT_PRIMARY
-                                    } else {
-                                        theme::TEXT_MUTED
-                                    },
-                                );
-
-                                let del_rect = Rect::from_center_size(
-                                    Pos2::new(r.right() - 32.0, r.top() + 12.0),
-                                    Vec2::splat(18.0),
-                                );
-                                let r_del = ui
-                                    .interact(
-                                        del_rect,
-                                        ui.id().with(("host-form-cred-del", &cred.id)),
-                                        Sense::click(),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if r_del.hovered() {
-                                    painter.rect_filled(
-                                        del_rect,
-                                        CornerRadius::same(6),
-                                        widgets::tint(theme::ERROR, 0.16),
-                                    );
-                                }
-                                widgets::icon(
-                                    painter,
-                                    del_rect.center(),
-                                    11.0,
-                                    crate::icons::TRASH,
-                                    if r_del.hovered() {
-                                        theme::ERROR
-                                    } else {
-                                        theme::TEXT_MUTED
-                                    },
-                                );
-
-                                painter.text(
-                                    Pos2::new(r.left() + 10.0, r.top() + 13.0),
-                                    Align2::LEFT_CENTER,
-                                    if cred.is_key() { "KEY" } else { "PWD" },
-                                    theme::font_sans(theme::TEXT_XS - 2.0),
-                                    if selected {
-                                        theme::ACCENT_HOVER
-                                    } else {
-                                        theme::ACCENT_LIGHT
-                                    },
-                                );
-                                let title_x = r.left() + 44.0;
-                                painter.text(
-                                    Pos2::new(title_x, r.top() + 13.0),
-                                    Align2::LEFT_CENTER,
-                                    theme::truncate(
-                                        painter,
-                                        &cred.title,
-                                        &theme::f_xs(),
-                                        (r.right() - 44.0 - title_x).max(10.0),
-                                    ),
-                                    theme::f_xs(),
-                                    if selected {
-                                        theme::TEXT_PRIMARY
-                                    } else {
-                                        theme::TEXT_SECONDARY
-                                    },
-                                );
-                                painter.text(
-                                    Pos2::new(r.left() + 10.0, r.bottom() - 13.0),
-                                    Align2::LEFT_CENTER,
-                                    theme::truncate(
-                                        painter,
-                                        &cred.username,
-                                        &theme::font_mono(theme::TEXT_XS - 1.0),
-                                        (r.width() - 20.0).max(10.0),
-                                    ),
-                                    theme::font_mono(theme::TEXT_XS - 1.0),
-                                    if selected {
-                                        theme::TEXT_SECONDARY
-                                    } else {
-                                        theme::TEXT_MUTED
-                                    },
-                                );
-
-                                let delete_clicked = r_del.clicked()
-                                    || (resp.clicked()
-                                        && ui.input(|i| {
-                                            i.pointer
-                                                .interact_pos()
-                                                .is_some_and(|p| del_rect.contains(p))
-                                        }));
-                                let edit_clicked = r_edit.clicked()
-                                    || (resp.clicked()
-                                        && ui.input(|i| {
-                                            i.pointer
-                                                .interact_pos()
-                                                .is_some_and(|p| edit_rect.contains(p))
-                                        }));
-                                if delete_clicked {
-                                    app.confirm = Some(ConfirmRequest {
-                                        title: "删除账号".into(),
-                                        message: format!("确认删除账号「{}」？", cred.title),
-                                        confirm_text: "删除".into(),
-                                        cancel_text: "取消".into(),
-                                        action: ConfirmAction::DeleteCredential(cred.id.clone()),
-                                    });
-                                } else if edit_clicked {
-                                    app.credential_form = Some(
-                                        crate::state::CredentialFormState {
-                                            editing_id: Some(cred.id.clone()),
-                                            title: cred.title.clone(),
-                                            username: cred.username.clone(),
-                                            auth_type: cred.auth_type.clone(),
-                                            password: String::new(),
-                                            private_key: String::new(),
-                                            passphrase: String::new(),
-                                            show_password: false,
-                                            show_passphrase: false,
-                                            error: None,
-                                            saving: false,
-                                            from_host_form: true,
-                                        },
-                                    );
-                                    app.modal = ModalKind::CredentialForm;
-                                } else if resp.clicked() {
-                                    form.profile_id = if selected {
-                                        String::new()
-                                    } else {
-                                        cred.id.clone()
-                                    };
-                                    form.cred_page = 0;
-                                }
-                            }
-                        });
-                    },
-                );
-
-                // Right-aligned pager: text + ◀ ▶ controls.
-                let (pager_rect, _) = ui.allocate_exact_size(
-                    Vec2::new(full, CRED_PAGER_HEIGHT),
-                    Sense::hover(),
-                );
-                let painter = ui.painter();
-                painter.line_segment(
-                    [
-                        Pos2::new(pager_rect.left() + 4.0, pager_rect.top() + 0.5),
-                        Pos2::new(pager_rect.right() - 4.0, pager_rect.top() + 0.5),
-                    ],
-                    Stroke::new(1.0, Color32::from_rgba_premultiplied(17, 40, 77, 51)),
-                );
-
-                let btn = 16.0;
-                let cy = pager_rect.center().y;
-                let next_rect = Rect::from_center_size(
-                    Pos2::new(pager_rect.right() - 10.0, cy),
-                    Vec2::splat(btn),
-                );
-                let prev_rect = Rect::from_center_size(
-                    Pos2::new(pager_rect.right() - 30.0, cy),
-                    Vec2::splat(btn),
-                );
-                painter.text(
-                    Pos2::new(pager_rect.right() - 50.0, cy),
-                    Align2::RIGHT_CENTER,
-                    format!("第 {} / {} 页", page + 1, total_pages),
-                    theme::font_sans(10.0),
-                    theme::TEXT_MUTED,
-                );
-
-                let can_prev = page > 0;
-                let can_next = page + 1 < total_pages;
-                let r_prev = ui
-                    .interact(
-                        prev_rect,
-                        ui.id().with("host-form-cred-page-prev"),
-                        Sense::click(),
-                    );
-                let r_next = ui
-                    .interact(
-                        next_rect,
-                        ui.id().with("host-form-cred-page-next"),
-                        Sense::click(),
-                    );
-                let arrow_color = |enabled: bool, hovered: bool| {
-                    if !enabled {
-                        theme::TEXT_MUTED.gamma_multiply(0.55)
-                    } else if hovered {
-                        theme::TEXT_PRIMARY
-                    } else {
-                        theme::TEXT_SECONDARY
-                    }
-                };
-                widgets::chevron(
-                    painter,
-                    prev_rect.center(),
-                    7.0,
-                    true,
-                    arrow_color(can_prev, r_prev.hovered()),
-                );
-                widgets::chevron(
-                    painter,
-                    next_rect.center(),
-                    7.0,
-                    false,
-                    arrow_color(can_next, r_next.hovered()),
-                );
-                if r_prev.clicked() && can_prev {
-                    form.cred_page = page - 1;
-                }
-                if r_next.clicked() && can_next {
-                    form.cred_page = page + 1;
-                }
-            }
-            if let Some(cred) = creds.iter().find(|c| c.id == form.profile_id) {
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "将使用用户名 {} ，认证方式：{}",
-                        cred.username,
-                        if cred.is_key() { "私钥" } else { "密码" }
-                    ))
-                    .size(theme::TEXT_XS)
-                    .color(theme::TEXT_MUTED),
-                );
-            }
-
-            widgets::labelled(ui, "远程初始目录（可选）", false);
-            widgets::text_input(
-                ui,
-                &mut form.start_directory_remote,
-                "/home/user",
-                full,
-                false,
-            );
-
-            widgets::labelled(ui, "标签颜色", false);
-            let mut color = crate::models::parse_hex_color(&form.color)
-                .unwrap_or(Color32::from_rgb(0x7c, 0x5c, 0xbf));
-            let mut row = ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::new(46.0, 30.0), Sense::hover());
-                ui.painter().rect_filled(
-                    r,
-                    CornerRadius::same(theme::RADIUS_SM),
-                    color,
-                );
-                ui.painter().rect_stroke(
-                    r,
-                    CornerRadius::same(theme::RADIUS_SM),
-                    Stroke::new(1.0, theme::BORDER),
-                    StrokeKind::Inside,
-                );
-                let palette = [
-                    Color32::from_rgb(0x7c, 0x5c, 0xbf),
-                    Color32::from_rgb(0x2f, 0x7d, 0xff),
-                    Color32::from_rgb(0x57, 0xd8, 0xb2),
-                    Color32::from_rgb(0xe0, 0x57, 0x5c),
-                    Color32::from_rgb(0xf0, 0xa0, 0x40),
-                    Color32::from_rgb(0x57, 0xe3, 0xa5),
-                ];
-                for c in palette {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                    ui.painter().rect_filled(r, CornerRadius::same(4), c);
-                    if color == c {
-                        ui.painter().rect_stroke(
-                            r,
-                            CornerRadius::same(4),
-                            Stroke::new(1.5, Color32::WHITE),
-                            StrokeKind::Inside,
-                        );
-                    }
-                    if resp.clicked() {
-                        color = c;
-                    }
-                }
-            });
-            let _ = &mut row;
-            form.color = crate::models::color_to_hex(color);
-
-            widgets::labelled(ui, "备注", false);
-            widgets::text_input(ui, &mut form.description, "可选", full, false);
-
-            ui.add_space(6.0);
-            if let Some(err) = &form.error {
-                let (r, _) = ui.allocate_exact_size(Vec2::new(full, 26.0), Sense::hover());
-                ui.painter().rect_filled(
-                    r,
-                    CornerRadius::same(theme::RADIUS_XS),
-                    Color32::from_rgba_premultiplied(33, 8, 8, 33),
-                );
-                ui.painter().text(
-                    Pos2::new(r.left() + 10.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    err,
-                    theme::f_xs(),
-                    theme::ERROR,
-                );
-            }
-            ui.add_space(8.0);
+            form_fields(ui, &mut form, app, &profiles, full, true);
         });
 
     // ── Footer ───────────────────────────────────────────────────────────────
@@ -970,6 +864,261 @@ fn form(ui: &mut Ui, app: &mut AppState, screen: Rect) {
     }
     if clicked == Some(1) {
         save_host(app, &form);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CredCardAction {
+    None,
+    Toggle,
+    Edit,
+    Delete,
+}
+
+fn cred_card(
+    ui: &mut Ui,
+    cred: &crate::models::Profile,
+    selected: bool,
+    width: f32,
+    id_salt: &str,
+) -> CredCardAction {
+    let (r, resp) = ui.allocate_exact_size(
+        Vec2::new(width, CRED_CARD_HEIGHT),
+        Sense::click(),
+    );
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    let radius = CornerRadius::same(theme::RADIUS_SM);
+    let hovered = resp.hovered();
+
+    let fill = if selected {
+        widgets::tint(theme::ACCENT, 0.36)
+    } else if hovered {
+        Color32::from_rgba_premultiplied(14, 33, 64, 115)
+    } else {
+        Color32::from_rgba_premultiplied(9, 22, 43, 85)
+    };
+    painter.rect_filled(r, radius, fill);
+    painter.line_segment(
+        [
+            Pos2::new(r.left() + 8.0, r.top() + 1.0),
+            Pos2::new(r.right() - 8.0, r.top() + 1.0),
+        ],
+        Stroke::new(
+            1.0,
+            if selected {
+                widgets::tint(theme::TEXT_PRIMARY, 0.14)
+            } else {
+                widgets::tint(theme::TEXT_PRIMARY, 0.04)
+            },
+        ),
+    );
+    painter.rect_stroke(
+        r,
+        radius,
+        Stroke::new(
+            1.0,
+            if selected {
+                widgets::tint(theme::ACCENT_LIGHT, 0.85)
+            } else if hovered {
+                widgets::tint(theme::ACCENT_LIGHT, 0.35)
+            } else {
+                theme::BORDER
+            },
+        ),
+        StrokeKind::Inside,
+    );
+
+    // Auth-type tile: padlock for password, key for private key.
+    let tile = Rect::from_center_size(
+        Pos2::new(r.left() + 18.0, r.center().y),
+        Vec2::splat(22.0),
+    );
+    let tile_radius = CornerRadius::same(6);
+    let (tile_fill, tile_rim, glyph_color) = if cred.is_key() {
+        (
+            widgets::tint(theme::ACCENT, if selected { 0.24 } else { 0.10 }),
+            widgets::tint(theme::ACCENT_LIGHT, if selected { 0.34 } else { 0.18 }),
+            theme::ACCENT_HOVER,
+        )
+    } else {
+        (
+            widgets::tint(theme::ACCENT_2, if selected { 0.18 } else { 0.085 }),
+            widgets::tint(theme::ACCENT_2, if selected { 0.32 } else { 0.18 }),
+            theme::ACCENT_2,
+        )
+    };
+    painter.rect_filled(tile, tile_radius, tile_fill);
+    painter.rect_stroke(
+        tile,
+        tile_radius,
+        Stroke::new(1.0, tile_rim),
+        StrokeKind::Inside,
+    );
+    widgets::icon(
+        painter,
+        tile.center(),
+        12.5,
+        if cred.is_key() {
+            crate::icons::KEY
+        } else {
+            crate::icons::LOCK_SIMPLE
+        },
+        glyph_color,
+    );
+
+    let edit_rect = Rect::from_center_size(
+        Pos2::new(r.right() - 11.0, r.center().y),
+        Vec2::splat(16.0),
+    );
+    let r_edit = ui
+        .interact(
+            edit_rect,
+            ui.id().with((id_salt, "edit", &cred.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("编辑账号");
+    if r_edit.hovered() {
+        painter.rect_filled(
+            edit_rect,
+            CornerRadius::same(4),
+            widgets::tint(theme::ACCENT, 0.18),
+        );
+    }
+    widgets::icon(
+        painter,
+        edit_rect.center(),
+        10.0,
+        crate::icons::PENCIL_SIMPLE,
+        if r_edit.hovered() {
+            theme::TEXT_PRIMARY
+        } else if selected {
+            theme::TEXT_SECONDARY
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+
+    let del_rect = Rect::from_center_size(
+        Pos2::new(r.right() - 29.0, r.center().y),
+        Vec2::splat(16.0),
+    );
+    let r_del = ui
+        .interact(
+            del_rect,
+            ui.id().with((id_salt, "del", &cred.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("删除账号");
+    if r_del.hovered() {
+        painter.rect_filled(
+            del_rect,
+            CornerRadius::same(4),
+            widgets::tint(theme::ERROR, 0.18),
+        );
+    }
+    widgets::icon(
+        painter,
+        del_rect.center(),
+        10.0,
+        crate::icons::TRASH,
+        if r_del.hovered() {
+            theme::ERROR
+        } else if selected {
+            theme::TEXT_SECONDARY
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+
+    let text_left = tile.right() + 7.0;
+    let text_right = del_rect.left() - 3.0;
+    let text_w = (text_right - text_left).max(10.0);
+    let title_font = theme::f_xs();
+    let user_font = theme::font_mono(10.0);
+    painter.text(
+        Pos2::new(text_left, r.top() + 14.0),
+        Align2::LEFT_CENTER,
+        theme::truncate(painter, &cred.title, &title_font, text_w),
+        title_font,
+        if selected {
+            Color32::WHITE
+        } else {
+            theme::TEXT_PRIMARY
+        },
+    );
+    painter.text(
+        Pos2::new(text_left, r.top() + 28.0),
+        Align2::LEFT_CENTER,
+        theme::truncate(painter, &cred.username, &user_font, text_w),
+        user_font,
+        if selected {
+            theme::ACCENT_LIGHT
+        } else {
+            theme::TEXT_SECONDARY
+        },
+    );
+
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let delete_clicked = r_del.clicked()
+        || (resp.clicked() && pointer.is_some_and(|p| del_rect.contains(p)));
+    let edit_clicked = r_edit.clicked()
+        || (resp.clicked() && pointer.is_some_and(|p| edit_rect.contains(p)));
+    if delete_clicked {
+        CredCardAction::Delete
+    } else if edit_clicked {
+        CredCardAction::Edit
+    } else if resp.clicked() {
+        CredCardAction::Toggle
+    } else {
+        CredCardAction::None
+    }
+}
+
+fn handle_cred_action(
+    action: CredCardAction,
+    cred: &crate::models::Profile,
+    selected: bool,
+    form: &mut HostFormState,
+    app: &mut AppState,
+) {
+    match action {
+        CredCardAction::None => {}
+        CredCardAction::Toggle => {
+            form.profile_id = if selected {
+                String::new()
+            } else {
+                cred.id.clone()
+            };
+        }
+        CredCardAction::Edit => {
+            app.credential_form = Some(crate::state::CredentialFormState {
+                editing_id: Some(cred.id.clone()),
+                title: cred.title.clone(),
+                username: cred.username.clone(),
+                auth_type: cred.auth_type.clone(),
+                password: String::new(),
+                private_key: String::new(),
+                passphrase: String::new(),
+                show_password: false,
+                show_passphrase: false,
+                error: None,
+                saving: false,
+                from_host_form: true,
+            });
+            app.modal = ModalKind::CredentialForm;
+        }
+        CredCardAction::Delete => {
+            app.confirm = Some(ConfirmRequest {
+                title: "删除账号".into(),
+                message: format!("确认删除账号「{}」？", cred.title),
+                confirm_text: "删除".into(),
+                cancel_text: "取消".into(),
+                action: ConfirmAction::DeleteCredential(cred.id.clone()),
+            });
+        }
     }
 }
 

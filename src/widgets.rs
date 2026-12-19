@@ -178,6 +178,175 @@ pub fn chip_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
     response
 }
 
+/// Compact single-line pill showing the currently selected account next to an
+/// inline action (e.g. 新增账号 in the Host form). Returns `true` when the
+/// trailing clear (`×`) control is clicked.
+pub fn selected_account_pill(
+    ui: &mut Ui,
+    tag: &str,
+    title: &str,
+    username: &str,
+    max_width: f32,
+) -> bool {
+    const HEIGHT: f32 = 22.0;
+    const LEFT_PAD: f32 = 9.0;
+    const DOT: f32 = 5.0;
+    const GAP_DOT_LABEL: f32 = 6.0;
+    const GAP_LABEL_TAG: f32 = 6.0;
+    const GAP_TAG_TITLE: f32 = 6.0;
+    const SEP: f32 = 9.0;
+    const CLEAR_SIZE: f32 = 18.0;
+    const GAP_CLEAR: f32 = 4.0;
+    const RIGHT_PAD: f32 = 4.0;
+    const LABEL: &str = "已选";
+
+    let label_font = theme::font_sans(11.0);
+    let tag_font = theme::font_sans(10.0);
+    let title_font = theme::f_xs();
+    let user_font = theme::font_mono(11.0);
+    let measure = |text: &str, font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+            .size()
+            .x
+    };
+    let label_w = measure(LABEL, label_font.clone());
+    let tag_w = measure(tag, tag_font.clone());
+    let title_nat = measure(title, title_font.clone());
+    let user_nat = measure(username, user_font.clone());
+
+    let fixed = LEFT_PAD
+        + DOT
+        + GAP_DOT_LABEL
+        + label_w
+        + GAP_LABEL_TAG
+        + tag_w
+        + GAP_TAG_TITLE
+        + SEP
+        + GAP_CLEAR
+        + CLEAR_SIZE
+        + RIGHT_PAD;
+    let max_width = max_width.max(120.0);
+    let text_budget = (max_width - fixed).max(24.0);
+    let (title_w, user_w) = if title_nat + user_nat <= text_budget {
+        (title_nat, user_nat)
+    } else {
+        let mut title_w = title_nat.min(text_budget * 0.58);
+        let mut user_w = user_nat.min((text_budget - title_w).max(0.0));
+        let leftover = (text_budget - title_w - user_w).max(0.0);
+        if title_nat > title_w && user_nat <= user_w {
+            title_w = (title_w + leftover).min(title_nat);
+        } else if user_nat > user_w && title_nat <= title_w {
+            user_w = (user_w + leftover).min(user_nat);
+        }
+        (title_w, user_w)
+    };
+    let width = fixed + title_w + user_w;
+
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let clear_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - RIGHT_PAD - CLEAR_SIZE * 0.5, rect.center().y),
+        Vec2::splat(CLEAR_SIZE),
+    );
+    let r_clear = ui
+        .interact(
+            clear_rect,
+            ui.id().with(("selected-account-clear", title, username)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("取消选择");
+
+    let painter = ui.painter();
+    let radius = CornerRadius::same(theme::RADIUS_SM);
+    painter.rect_filled(rect, radius, tint(theme::ACCENT, 0.16));
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(
+            1.0,
+            if r_clear.hovered() {
+                tint(theme::ACCENT_LIGHT, 0.65)
+            } else {
+                tint(theme::ACCENT_LIGHT, 0.42)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+
+    let cy = rect.center().y;
+    let mut x = rect.left() + LEFT_PAD;
+    painter.circle_filled(
+        Pos2::new(x + DOT * 0.5, cy),
+        DOT * 0.5,
+        theme::ACCENT_HOVER,
+    );
+    x += DOT + GAP_DOT_LABEL;
+    painter.text(
+        Pos2::new(x, cy),
+        Align2::LEFT_CENTER,
+        LABEL,
+        label_font.clone(),
+        theme::TEXT_MUTED,
+    );
+    x += label_w + GAP_LABEL_TAG;
+    painter.text(
+        Pos2::new(x, cy),
+        Align2::LEFT_CENTER,
+        tag,
+        tag_font,
+        theme::ACCENT_LIGHT,
+    );
+    x += tag_w + GAP_TAG_TITLE;
+    painter.text(
+        Pos2::new(x, cy),
+        Align2::LEFT_CENTER,
+        theme::truncate(painter, title, &title_font, title_w.max(1.0)),
+        title_font,
+        theme::TEXT_PRIMARY,
+    );
+    x += title_w;
+    painter.text(
+        Pos2::new(x + SEP * 0.5, cy),
+        Align2::CENTER_CENTER,
+        "·",
+        label_font,
+        theme::TEXT_MUTED,
+    );
+    x += SEP;
+    painter.text(
+        Pos2::new(x, cy),
+        Align2::LEFT_CENTER,
+        theme::truncate(painter, username, &user_font, user_w.max(1.0)),
+        user_font,
+        theme::TEXT_SECONDARY,
+    );
+
+    if r_clear.hovered() {
+        painter.rect_filled(
+            clear_rect,
+            CornerRadius::same(5),
+            tint(theme::ACCENT, 0.20),
+        );
+    }
+    cross(
+        painter,
+        clear_rect.center(),
+        8.0,
+        if r_clear.hovered() {
+            theme::TEXT_PRIMARY
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+
+    let _ = response;
+    r_clear.clicked()
+}
+
 /// Translucent version of a theme colour.
 ///
 /// egui's painter wants *premultiplied* channels, so scaling the colour and the
