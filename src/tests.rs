@@ -397,6 +397,14 @@ fn path_helpers() {
     assert_eq!(remote_fs::map_stage_progress(100, 50, 20, 60), 50);
     assert_eq!(remote_fs::map_stage_progress(0, 0, 20, 60), 20);
     assert_eq!(remote_fs::map_stage_progress(100, 200, 20, 60), 80);
+    assert_eq!(
+        remote_fs::upload_temp_path("/var/log/app.log"),
+        "/var/log/.app.log.tinyterm.part"
+    );
+    assert_eq!(
+        remote_fs::upload_temp_path("/app.log"),
+        "/.app.log.tinyterm.part"
+    );
 }
 
 #[test]

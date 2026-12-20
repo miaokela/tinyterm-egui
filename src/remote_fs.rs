@@ -234,7 +234,26 @@ pub fn map_stage_progress(raw_total: u64, raw_transferred: u64, start: u64, span
     start.saturating_add(scaled).min(start.saturating_add(span))
 }
 
+/// Hidden temporary path used while uploading. The file lives in the same
+/// remote directory as the target so the final rename stays atomic.
+pub fn upload_temp_path(remote_path: &str) -> String {
+    let parent = parent_of(remote_path);
+    let name = basename(remote_path);
+    let temp_name = format!(".{name}.tinyterm.part");
+    if parent == "/" {
+        format!("/{temp_name}")
+    } else if parent.is_empty() {
+        temp_name
+    } else {
+        join_path(&parent, &temp_name)
+    }
+}
+
 /// `upload_file` — SFTP, 32 KiB chunks, integer-percent progress, cancellable.
+///
+/// Data is written to a hidden `.tinyterm.part` file next to the target and
+/// renamed into place only after the whole file is written. Cancellation or any
+/// error removes the temporary file and leaves an existing target untouched.
 pub async fn upload_file(
     session: &LiveSession,
     local_path: &str,
@@ -249,49 +268,83 @@ pub async fn upload_file(
         return Err(anyhow!("CONFLICT:{remote_path}"));
     }
 
-    let mut file = tokio::fs::File::open(local_path)
-        .await
-        .with_context(|| format!("open {local_path}"))?;
-    let total = file
-        .metadata()
-        .await
-        .map(|m| m.len())
-        .unwrap_or(ctx.progress_span);
-    let mut remote = sftp
-        .create(remote_path)
-        .await
-        .with_context(|| format!("create {remote_path}"))?;
+    let temp_path = upload_temp_path(remote_path);
+    let temp_for_transfer = temp_path.clone();
 
-    let mut buf = vec![0u8; CHUNK];
-    let mut transferred = 0u64;
-    // `None` so the first chunk always reports; `u64::MAX` as a sentinel made
-    // `pct > last_pct` permanently false and suppressed every progress event.
-    let mut last_pct: Option<u64> = None;
-    loop {
-        ctx.check_cancelled()?;
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
+    let write_result: Result<()> = async {
+        let mut file = tokio::fs::File::open(local_path)
+            .await
+            .with_context(|| format!("open {local_path}"))?;
+        let total = file
+            .metadata()
+            .await
+            .map(|m| m.len())
+            .unwrap_or(ctx.progress_span);
+        let mut remote = sftp
+            .create(&temp_for_transfer)
+            .await
+            .with_context(|| format!("create {temp_for_transfer}"))?;
+
+        let mut buf = vec![0u8; CHUNK];
+        let mut transferred = 0u64;
+        // `None` so the first chunk always reports; `u64::MAX` as a sentinel made
+        // `pct > last_pct` permanently false and suppressed every progress event.
+        let mut last_pct: Option<u64> = None;
+        loop {
+            ctx.check_cancelled()?;
+            let n = file.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            remote.write_all(&buf[..n]).await?;
+            transferred += n as u64;
+            let pct = if total == 0 {
+                100
+            } else {
+                transferred * 100 / total
+            };
+            if last_pct != Some(pct) {
+                last_pct = Some(pct);
+                ctx.emit(
+                    TransferStatus::Transferring,
+                    ctx.map_progress(transferred, total),
+                    None,
+                );
+            }
         }
-        remote.write_all(&buf[..n]).await?;
-        transferred += n as u64;
-        let pct = if total == 0 {
-            100
-        } else {
-            transferred * 100 / total
-        };
-        if last_pct != Some(pct) {
-            last_pct = Some(pct);
-            ctx.emit(
-                TransferStatus::Transferring,
-                ctx.map_progress(transferred, total),
-                None,
-            );
+        remote.flush().await?;
+        let _ = remote.sync_all().await;
+        let _ = remote.shutdown().await;
+        Ok(())
+    }
+    .await;
+
+    if let Err(e) = write_result {
+        // Best-effort cleanup; the target file was never touched.
+        let _ = sftp.remove_file(&temp_path).await;
+        return Err(e);
+    }
+
+    // Finalize: re-check the target in case it appeared while we were writing.
+    let target_exists = sftp.metadata(remote_path).await.is_ok();
+    if target_exists && !overwrite {
+        let _ = sftp.remove_file(&temp_path).await;
+        return Err(anyhow!("CONFLICT:{remote_path}"));
+    }
+    if target_exists {
+        if let Err(e) = sftp.remove_file(remote_path).await {
+            let _ = sftp.remove_file(&temp_path).await;
+            return Err(anyhow!(
+                "replace {remote_path} failed: {e}"
+            ));
         }
     }
-    remote.flush().await?;
-    let _ = remote.sync_all().await;
-    let _ = remote.shutdown().await;
+    if let Err(e) = sftp.rename(&temp_path, remote_path).await {
+        let _ = sftp.remove_file(&temp_path).await;
+        return Err(anyhow!(
+            "rename {temp_path} -> {remote_path} failed: {e}"
+        ));
+    }
 
     ctx.emit(
         TransferStatus::Done,
